@@ -410,6 +410,7 @@ const STORAGE_KEYS = ["metanoia_products", "metanoia_resellers", "metanoia_stock
 const METANOIA_COLLECTION = "metanoia";
 const ordersQueryRef = () => query(collection(db, METANOIA_COLLECTION), where("kind", "==", "order"));
 const chatsQueryRef = () => query(collection(db, METANOIA_COLLECTION), where("kind", "==", "chat"));
+const clientesQueryRef = () => query(collection(db, METANOIA_COLLECTION), where("kind", "==", "cliente"));
 const cintaArtsQueryRef = () => query(collection(db, METANOIA_COLLECTION), where("kind", "==", "cintaart"));
 
 function docRef(key) {
@@ -2255,8 +2256,72 @@ function ManualClienteForm() {
 // for a registered client's e-mail; mode "novo" ("Criar pedido") opens a
 // live order for someone who isn't registered in the platform, identified
 // by name + phone, so the day's orders stay under adm/fabricante control.
-function ManualOrderForm({ products, mode = "antigo", onDone }) {
+function ManualOrderForm({ products, orders = [], resellers = [], mode = "antigo", onDone }) {
   const novo = mode === "novo";
+  const [cadastros, setCadastros] = useState([]);
+  const [picked, setPicked] = useState(null);
+  useEffect(() => {
+    if (!novo) return;
+    let alive = true;
+    getDocs(clientesQueryRef())
+      .then((snap) => { if (alive) setCadastros(snap.docs.map((d) => stripKind(d.data()))); })
+      .catch((e) => console.error("clientes read error", e));
+    return () => { alive = false; };
+  }, [novo]);
+  // Everyone already known: registered cadastros + anyone who ordered before
+  // (including earlier walk-ins), merged by e-mail, newest data winning.
+  const known = useMemo(() => {
+    if (!novo) return [];
+    const map = {};
+    const get = (em) => (map[em] = map[em] || { email: em, name: "", whatsapp: "", address: "", role: "cliente", last: 0 });
+    cadastros.forEach((c) => {
+      if (!c.email) return;
+      const k = get(c.email);
+      k.name = c.nome || k.name;
+      k.whatsapp = c.telefone || k.whatsapp;
+      k.address = c.endereco || k.address;
+    });
+    orders.forEach((o) => {
+      if (!o.email || o.isTest) return;
+      const k = get(o.email);
+      const t = new Date(o.date).getTime() || 0;
+      if (t >= k.last) {
+        k.last = t;
+        k.role = o.role === "revenda" ? "revenda" : "cliente";
+        if (!k.name || o.customerName) k.name = o.customerName || k.name;
+        if (o.whatsapp && o.whatsapp !== "-") k.whatsapp = o.whatsapp;
+        if (o.address && o.address !== "Retirada / não informado" && o.address !== "Pedido lançado manualmente") k.address = o.address;
+      }
+    });
+    resellers.forEach((r) => { if (r.email && r.status === "ativo") get(r.email).role = "revenda"; });
+    const list = Object.values(map).filter((k) => k.name);
+    const dup = {};
+    list.forEach((k) => { const n = k.name.toLowerCase(); dup[n] = (dup[n] || 0) + 1; });
+    list.forEach((k) => {
+      k.label = dup[k.name.toLowerCase()] > 1 ? k.name + " · " + (k.whatsapp || k.email) : k.name;
+    });
+    return list.sort((a, b) => a.label.localeCompare(b.label, "pt-BR"));
+  }, [novo, cadastros, orders, resellers]);
+
+  function handleNameChange(v) {
+    setName(v);
+    const hit = known.find((k) => k.label.toLowerCase() === v.trim().toLowerCase());
+    if (hit) {
+      setName(hit.name);
+      setPicked(hit.email);
+      setRole(hit.role);
+      setWhatsapp(hit.whatsapp || "");
+      setEmail(isWalkInEmail(hit.email) ? "" : hit.email);
+      setAddress(hit.address || "");
+      setQtyByProduct({});
+      if (hit.role !== "revenda" && paymentMethod === "Consignado (7 dias)") setPaymentMethod("");
+    } else if (picked) {
+      setPicked(null);
+    }
+  }
+  function clearPicked() {
+    setPicked(null); setName(""); setEmail(""); setWhatsapp(""); setAddress(""); setRole("cliente");
+  }
   const inputStyle = { padding: 8, borderRadius: 8, border: "1px solid #D3D1C7", boxSizing: "border-box", width: "100%" };
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -2325,7 +2390,7 @@ function ManualOrderForm({ products, mode = "antigo", onDone }) {
       const no = fmtOrderNo(numbered);
       setMsg((novo ? `Pedido de ${name.trim()} criado` : `Pedido de ${em} lançado`) + (no ? ` — ${no}` : "") + "!");
       setQtyByProduct({});
-      if (novo) { setName(""); setEmail(""); setWhatsapp(""); setAddress(""); setNotes(""); setPaymentMethod(""); setDate(toLocalInputValue(new Date())); if (onDone) onDone(); }
+      if (novo) { setPicked(null); setName(""); setEmail(""); setWhatsapp(""); setAddress(""); setNotes(""); setPaymentMethod(""); setDate(toLocalInputValue(new Date())); if (onDone) onDone(); }
     } finally {
       setSaving(false);
     }
@@ -2337,7 +2402,27 @@ function ManualOrderForm({ products, mode = "antigo", onDone }) {
       {novo ? (
         <>
           <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 8, marginBottom: 8 }}>
-            <input placeholder="Nome do cliente *" value={name} onChange={(e) => setName(e.target.value)} style={inputStyle} />
+            <div>
+              <input
+                list="manual-order-clients"
+                placeholder="Nome do cliente * (digite ou escolha da lista)"
+                value={name}
+                onChange={(e) => handleNameChange(e.target.value)}
+                style={inputStyle}
+              />
+              <datalist id="manual-order-clients">
+                {known.map((k) => <option key={k.email} value={k.label}>{(isWalkInEmail(k.email) ? "" : k.email + " · ") + (k.whatsapp || "") + (k.role === "revenda" ? " · revenda" : "")}</option>)}
+              </datalist>
+              {picked ? (
+                <div style={{ fontSize: 12, color: "#27500A", marginTop: 4 }}>
+                  ✓ Cliente já cadastrado — dados carregados. <button type="button" onClick={clearPicked} style={{ background: "none", border: "none", color: "#8B4A5C", cursor: "pointer", textDecoration: "underline", fontSize: 12, padding: 0 }}>Trocar / novo cliente</button>
+                </div>
+              ) : (
+                <div style={{ fontSize: 12, color: "#8A7A63", marginTop: 4 }}>
+                  {known.length > 0 ? `${known.length} cliente(s) na lista. Nome que não está na lista = novo cliente.` : "Novo cliente: preencha os dados abaixo."}
+                </div>
+              )}
+            </div>
             <select value={role} onChange={(e) => { setRole(e.target.value); if (e.target.value !== "revenda" && consignado) setPaymentMethod(""); }} style={inputStyle}>
               <option value="cliente">Cliente final</option>
               <option value="revenda">Revenda</option>
@@ -2675,7 +2760,7 @@ function Fabricante({ orders, products, stock, resellers, chats, cintaArts, curr
         <ChatPanel chats={chats} orders={orders} onSend={(clientEmail, text) => onSendChatMessage(clientEmail, "fabricante", currentEmail, text)} />
       )}
 
-      {tab === "pedidos" && showCreate && <ManualOrderForm products={products} mode="novo" onDone={() => setShowCreate(false)} />}
+      {tab === "pedidos" && showCreate && <ManualOrderForm products={products} orders={orders} resellers={resellers} mode="novo" onDone={() => setShowCreate(false)} />}
 
       {tab === "pedidos" && (
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -3083,7 +3168,7 @@ function Adm({ bellRole = "adm", orders, products, stock, resellers, chats, cint
               ...orders.map((o) => [o.number != null ? o.number : "", new Date(o.date).toLocaleString("pt-BR"), orderWho(o), fmtBRL(o.total), o.status, paymentLabel(o)]),
             ])}>Imprimir PDF</Btn>
           </div>
-          {showCreateOrder && <ManualOrderForm products={products} mode="novo" onDone={() => setShowCreateOrder(false)} />}
+          {showCreateOrder && <ManualOrderForm products={products} orders={orders} resellers={resellers} mode="novo" onDone={() => setShowCreateOrder(false)} />}
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {[...orders].sort((x, y) => new Date(y.date) - new Date(x.date)).map((o) => (
               <OrderCard key={o.id} o={o} open={openIds.isOpen(o.id)} onToggle={() => openIds.toggle(o.id)} onUpdateStatus={onUpdateStatus} onDeleteOrder={onDeleteOrder} onMarkPaymentReceived={onMarkPaymentReceived} />

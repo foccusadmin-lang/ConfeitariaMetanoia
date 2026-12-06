@@ -115,7 +115,7 @@ const PAYMENT_METHODS = ["Pix", "Cartão de crédito", "Cartão de débito", "Di
 const WALKIN_DOMAIN = "@sem-email.local";
 // Brazilian phone mask while typing: (11) 91234-5678 (cell) or (11) 1234-5678.
 function maskPhone(v) {
-  const d = String(v || "").replace(/D/g, "").slice(0, 11);
+  const d = String(v || "").replace(/[^0-9]/g, "").slice(0, 11);
   if (d.length === 0) return "";
   if (d.length <= 2) return "(" + d;
   if (d.length <= 6) return "(" + d.slice(0, 2) + ") " + d.slice(2);

@@ -1149,7 +1149,7 @@ function DeliveryControl({ order }) {
         <option value="outro">Outro número…</option>
       </select>
       {couriers.length === 0 && courierId !== "outro" && (
-        <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 8 }}>Nenhum entregador cadastrado ainda. Escolha “Outro número…” para cadastrar agora (ou use Administração › Produtos › Entregadores).</div>
+        <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 8 }}>Nenhum entregador cadastrado ainda. Escolha “Outro número…” para cadastrar agora (ou use o menu 🛵 Entregadores).</div>
       )}
       {courierId === "outro" && (
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
@@ -3153,6 +3153,7 @@ function Fabricante({ clientInfos = [], orders: ordersRaw, products, stock, rese
           <Btn variant={tab === "estoque" ? "dark" : "ghost"} onClick={() => setTab("estoque")}>
             Estoque{lowStock.length > 0 && ` (${lowStock.length} em falta)`}
           </Btn>
+          <Btn variant={tab === "entregadores" ? "dark" : "ghost"} onClick={() => setTab("entregadores")}>🛵 Entregadores</Btn>
           <Btn variant={tab === "administracao" ? "dark" : "ghost"} onClick={() => setTab("administracao")}>Administração{pendingCintas > 0 && ` (${pendingCintas} cinta${pendingCintas > 1 ? "s" : ""} pendente${pendingCintas > 1 ? "s" : ""})`}</Btn>
           <Btn variant={tab === "chat" ? "dark" : "ghost"} onClick={() => setTab("chat")}>Chat</Btn>
           <BellToggle role="fabricante" />
@@ -3190,6 +3191,8 @@ function Fabricante({ clientInfos = [], orders: ordersRaw, products, stock, rese
           </div>
         </Card>
       )}
+
+      {tab === "entregadores" && <CouriersEditor />}
 
       {tab === "administracao" && (
         <Adm
@@ -3517,10 +3520,13 @@ function Adm({ bellRole = "adm", clientInfos = [], orders: ordersRaw, products, 
         <Btn variant={tab === "revendas" ? "dark" : "ghost"} onClick={() => setTab("revendas")}>Revendas ({pendingResellers.length} pendentes)</Btn>
         <Btn variant={tab === "produtos" ? "dark" : "ghost"} onClick={() => setTab("produtos")}>Produtos</Btn>
         <Btn variant={tab === "pedidos" ? "dark" : "ghost"} onClick={() => setTab("pedidos")}>Pedidos</Btn>
+        <Btn variant={tab === "entregadores" ? "dark" : "ghost"} onClick={() => setTab("entregadores")}>🛵 Entregadores</Btn>
         <Btn variant={tab === "cintas" ? "dark" : "ghost"} onClick={() => setTab("cintas")}>Cintas ({pendingCintas.length} pendentes)</Btn>
         <Btn variant={tab === "chat" ? "dark" : "ghost"} onClick={() => setTab("chat")}>Chat</Btn>
         <BellToggle role={bellRole} />
       </div>
+
+      {tab === "entregadores" && <CouriersEditor />}
 
       {tab === "cintas" && <CintaStaffPanel arts={cintaArts || []} />}
 
@@ -3657,7 +3663,6 @@ function Adm({ bellRole = "adm", clientInfos = [], orders: ordersRaw, products, 
       )}
 
       {tab === "produtos" && <CintaFeesEditor />}
-      {tab === "produtos" && <CouriersEditor />}
 
       {tab === "produtos" && (
         <Card>

@@ -890,6 +890,18 @@ function PaymentBadge({ order, editable }) {
 // Staff edit of a client's contact data (name, phone, address). The e-mail is
 // the client's identity and stays read-only. The name is also propagated to
 // the client's orders so every order card shows it.
+// Shows each order with the client's current contact data (edited by staff in
+// "Editar dados") instead of the snapshot taken when the order was placed.
+function applyClientInfos(orders, infos) {
+  if (!infos || infos.length === 0) return orders;
+  const byEmail = Object.fromEntries(infos.map((i) => [i.email, i]));
+  return orders.map((o) => {
+    const i = byEmail[o.email];
+    if (!i) return o;
+    return { ...o, customerName: i.name || o.customerName, whatsapp: i.phone || o.whatsapp, address: i.address || o.address };
+  });
+}
+
 function ClientEditForm({ client, orders, onClose }) {
   const inputStyle = { padding: 8, borderRadius: 8, border: "1px solid #D3D1C7", boxSizing: "border-box", width: "100%" };
   const [name, setName] = useState(client.name || "");
@@ -902,10 +914,12 @@ function ClientEditForm({ client, orders, onClose }) {
     setErr(""); setSaving(true);
     try {
       await saveClienteInfo(client.email, { name: name.trim(), phone: phone.trim(), address: address.trim() });
-      if (name.trim() !== (client.name || "")) {
-        for (const o of orders.filter((x) => x.email === client.email && x.customerName !== name.trim())) {
-          await setDoc(orderDocRef(o.id), { customerName: name.trim() }, { merge: true });
-        }
+      for (const o of orders.filter((x) => x.email === client.email)) {
+        const patch = {};
+        if (name.trim() && o.customerName !== name.trim()) patch.customerName = name.trim();
+        if (phone.trim() && o.whatsapp !== phone.trim()) patch.whatsapp = phone.trim();
+        if (address.trim() && o.address !== address.trim()) patch.address = address.trim();
+        if (Object.keys(patch).length) await setDoc(orderDocRef(o.id), patch, { merge: true });
       }
       onClose();
     } catch (e) {
@@ -3000,7 +3014,8 @@ function OrderCard({ o, products = [], open, onToggle, onUpdateStatus, onDeleteO
   );
 }
 
-function Fabricante({ clientInfos = [], orders, products, stock, resellers, chats, cintaArts, currentEmail, onUpdateStatus, onApproveReseller, onRejectReseller, onToggleProduct, onDeleteOrder, onManualResellerToggle, onMarkPaymentReceived, onCreateTestOrder, onSendChatMessage }) {
+function Fabricante({ clientInfos = [], orders: ordersRaw, products, stock, resellers, chats, cintaArts, currentEmail, onUpdateStatus, onApproveReseller, onRejectReseller, onToggleProduct, onDeleteOrder, onManualResellerToggle, onMarkPaymentReceived, onCreateTestOrder, onSendChatMessage }) {
+  const orders = useMemo(() => applyClientInfos(ordersRaw, clientInfos), [ordersRaw, clientInfos]);
   const [tab, setTab] = useState("pedidos");
   const [showCreate, setShowCreate] = useState(false);
   const openIds = useOpenIds();
@@ -3056,7 +3071,7 @@ function Fabricante({ clientInfos = [], orders, products, stock, resellers, chat
       {tab === "administracao" && (
         <Adm
           clientInfos={clientInfos}
-          orders={orders}
+          orders={ordersRaw}
           products={products}
           stock={stock}
           resellers={resellers}
@@ -3252,7 +3267,8 @@ function ProductRow({ p, products, onToggleProduct }) {
   );
 }
 
-function Adm({ bellRole = "adm", clientInfos = [], orders, products, stock, resellers, chats, cintaArts, currentEmail, onApproveReseller, onRejectReseller, onToggleProduct, onDeleteOrder, onUpdateStatus, onManualResellerToggle, onMarkPaymentReceived, onCreateTestOrder, onSendChatMessage }) {
+function Adm({ bellRole = "adm", clientInfos = [], orders: ordersRaw, products, stock, resellers, chats, cintaArts, currentEmail, onApproveReseller, onRejectReseller, onToggleProduct, onDeleteOrder, onUpdateStatus, onManualResellerToggle, onMarkPaymentReceived, onCreateTestOrder, onSendChatMessage }) {
+  const orders = useMemo(() => applyClientInfos(ordersRaw, clientInfos), [ordersRaw, clientInfos]);
   const [tab, setTab] = useState("visao");
   const [clientSearch, setClientSearch] = useState("");
   const [showManualTools, setShowManualTools] = useState(false);
@@ -3437,7 +3453,7 @@ function Adm({ bellRole = "adm", clientInfos = [], orders, products, stock, rese
                     </Btn>
                   </div>
                 </div>
-                {editingEmail === c.email && <ClientEditForm client={c} orders={orders} onClose={() => setEditingEmail(null)} />}
+                {editingEmail === c.email && <ClientEditForm client={c} orders={ordersRaw} onClose={() => setEditingEmail(null)} />}
               </Card>
             ))}
           </div>

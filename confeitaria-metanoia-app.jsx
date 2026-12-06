@@ -1074,6 +1074,7 @@ function deliveryMessage(o, address) {
   lines.push("*Cliente:* " + orderWho(o));
   if (o.whatsapp && o.whatsapp !== "-") lines.push("*Telefone:* " + o.whatsapp);
   lines.push("*Endereço:* " + (address || "(não informado)"));
+  if (address) lines.push("📍 *Mapa:* https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(address));
   lines.push("");
   lines.push("*Itens:*");
   o.items.forEach((it) => {

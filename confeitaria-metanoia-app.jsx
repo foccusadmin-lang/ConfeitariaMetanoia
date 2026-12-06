@@ -420,6 +420,7 @@ const METANOIA_COLLECTION = "metanoia";
 const ordersQueryRef = () => query(collection(db, METANOIA_COLLECTION), where("kind", "==", "order"));
 const chatsQueryRef = () => query(collection(db, METANOIA_COLLECTION), where("kind", "==", "chat"));
 const clientesQueryRef = () => query(collection(db, METANOIA_COLLECTION), where("kind", "==", "cliente"));
+const clienteInfoQueryRef = () => query(collection(db, METANOIA_COLLECTION), where("kind", "==", "clienteinfo"));
 const cintaArtsQueryRef = () => query(collection(db, METANOIA_COLLECTION), where("kind", "==", "cintaart"));
 
 function docRef(key) {
@@ -575,6 +576,19 @@ async function deleteOrderDoc(orderId) {
 function clienteDocRef(email) {
   return doc(db, METANOIA_COLLECTION, "cliente_" + email);
 }
+// Dados de contato corrigidos pela equipe (nome, telefone, endereço), por
+// e-mail do cliente. Têm prioridade sobre o que veio dos pedidos antigos.
+function clienteInfoDocRef(email) {
+  return doc(db, METANOIA_COLLECTION, "clienteinfo_" + email);
+}
+async function saveClienteInfo(email, info) {
+  await setDoc(clienteInfoDocRef(email), { kind: "clienteinfo", email, ...info, updatedAt: new Date().toISOString() }, { merge: true });
+  // keep the client's own cadastro in sync when one exists
+  const snap = await getDoc(clienteDocRef(email));
+  if (snap.exists()) {
+    await setDoc(clienteDocRef(email), { nome: info.name, telefone: info.phone, endereco: info.address, updatedAt: new Date().toISOString() }, { merge: true });
+  }
+}
 async function saveCliente(email, data) {
   try {
     await setDoc(clienteDocRef(email), { kind: "cliente", email, ...data, updatedAt: new Date().toISOString() });
@@ -657,6 +671,13 @@ function subscribeAll(onChange) {
       chatsQueryRef(),
       (snap) => onChange("metanoia_chats", snap.docs.map((d) => stripKind(d.data()))),
       (e) => console.error("chats subscribe error", e)
+    )
+  );
+  unsubs.push(
+    onSnapshot(
+      clienteInfoQueryRef(),
+      (snap) => onChange("metanoia_clienteinfo", snap.docs.map((d) => stripKind(d.data()))),
+      (e) => console.error("cliente info subscribe error", e)
     )
   );
   unsubs.push(
@@ -863,6 +884,51 @@ function PaymentBadge({ order, editable }) {
     <span style={{ background: c.bg, color: c.fg, border: "1px solid " + c.fg + "55", fontSize: 12, fontWeight: 700, padding: "3px 10px", borderRadius: 999, whiteSpace: "nowrap" }}>
       💳 {label}
     </span>
+  );
+}
+
+// Staff edit of a client's contact data (name, phone, address). The e-mail is
+// the client's identity and stays read-only. The name is also propagated to
+// the client's orders so every order card shows it.
+function ClientEditForm({ client, orders, onClose }) {
+  const inputStyle = { padding: 8, borderRadius: 8, border: "1px solid #D3D1C7", boxSizing: "border-box", width: "100%" };
+  const [name, setName] = useState(client.name || "");
+  const [phone, setPhone] = useState(maskPhone(client.whatsapp));
+  const [address, setAddress] = useState(client.address || "");
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
+  async function save() {
+    if (!name.trim()) { setErr("Informe o nome."); return; }
+    setErr(""); setSaving(true);
+    try {
+      await saveClienteInfo(client.email, { name: name.trim(), phone: phone.trim(), address: address.trim() });
+      if (name.trim() !== (client.name || "")) {
+        for (const o of orders.filter((x) => x.email === client.email && x.customerName !== name.trim())) {
+          await setDoc(orderDocRef(o.id), { customerName: name.trim() }, { merge: true });
+        }
+      }
+      onClose();
+    } catch (e) {
+      console.error("client edit error", e);
+      setErr("Não foi possível salvar. Tente de novo.");
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <div style={{ marginTop: 10, borderTop: "1px solid #E4E1D6", paddingTop: 10 }}>
+      <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 6 }}>Alterar dados do cliente{isWalkInEmail(client.email) ? "" : " (" + client.email + ")"}</div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
+        <input placeholder="Nome" value={name} onChange={(e) => setName(e.target.value)} style={inputStyle} />
+        <input placeholder="Telefone/WhatsApp (00) 00000-0000" inputMode="tel" maxLength={15} value={phone} onChange={(e) => setPhone(maskPhone(e.target.value))} style={inputStyle} />
+      </div>
+      <input placeholder="Endereço" value={address} onChange={(e) => setAddress(e.target.value)} style={{ ...inputStyle, marginBottom: 8 }} />
+      {err && <div style={{ color: "#C4394A", fontSize: 12, marginBottom: 8 }}>{err}</div>}
+      <div style={{ display: "flex", gap: 8 }}>
+        <Btn disabled={saving} style={{ padding: "6px 14px", fontSize: 13 }} onClick={save}>{saving ? "Salvando…" : "Salvar dados"}</Btn>
+        <Btn variant="ghost" style={{ padding: "6px 14px", fontSize: 13 }} onClick={onClose}>Cancelar</Btn>
+      </div>
+    </div>
   );
 }
 
@@ -2406,7 +2472,7 @@ function ManualClienteForm() {
 // for a registered client's e-mail; mode "novo" ("Criar pedido") opens a
 // live order for someone who isn't registered in the platform, identified
 // by name + phone, so the day's orders stay under adm/fabricante control.
-function ManualOrderForm({ products, orders = [], resellers = [], mode = "antigo", onDone }) {
+function ManualOrderForm({ products, clientInfos = [], orders = [], resellers = [], mode = "antigo", onDone }) {
   const novo = mode === "novo";
   const [cadastros, setCadastros] = useState([]);
   const [picked, setPicked] = useState(null);
@@ -2444,6 +2510,12 @@ function ManualOrderForm({ products, orders = [], resellers = [], mode = "antigo
       }
     });
     resellers.forEach((r) => { if (r.email && r.status === "ativo") get(r.email).role = "revenda"; });
+    clientInfos.forEach((i) => {
+      if (!map[i.email]) return;
+      if (i.name) map[i.email].name = i.name;
+      if (i.phone) map[i.email].whatsapp = i.phone;
+      if (i.address) map[i.email].address = i.address;
+    });
     const list = Object.values(map).filter((k) => k.name);
     const dup = {};
     list.forEach((k) => { const n = k.name.toLowerCase(); dup[n] = (dup[n] || 0) + 1; });
@@ -2451,7 +2523,7 @@ function ManualOrderForm({ products, orders = [], resellers = [], mode = "antigo
       k.label = dup[k.name.toLowerCase()] > 1 ? k.name + " · " + (k.whatsapp || k.email) : k.name;
     });
     return list.sort((a, b) => a.label.localeCompare(b.label, "pt-BR"));
-  }, [novo, cadastros, orders, resellers]);
+  }, [novo, cadastros, orders, resellers, clientInfos]);
 
   function handleNameChange(v) {
     setName(v);
@@ -2825,7 +2897,7 @@ function OrderCard({ o, open, onToggle, onUpdateStatus, onDeleteOrder, onMarkPay
   );
 }
 
-function Fabricante({ orders, products, stock, resellers, chats, cintaArts, currentEmail, onUpdateStatus, onApproveReseller, onRejectReseller, onToggleProduct, onDeleteOrder, onManualResellerToggle, onMarkPaymentReceived, onCreateTestOrder, onSendChatMessage }) {
+function Fabricante({ clientInfos = [], orders, products, stock, resellers, chats, cintaArts, currentEmail, onUpdateStatus, onApproveReseller, onRejectReseller, onToggleProduct, onDeleteOrder, onManualResellerToggle, onMarkPaymentReceived, onCreateTestOrder, onSendChatMessage }) {
   const [tab, setTab] = useState("pedidos");
   const [showCreate, setShowCreate] = useState(false);
   const openIds = useOpenIds();
@@ -2880,6 +2952,7 @@ function Fabricante({ orders, products, stock, resellers, chats, cintaArts, curr
 
       {tab === "administracao" && (
         <Adm
+          clientInfos={clientInfos}
           orders={orders}
           products={products}
           stock={stock}
@@ -2901,7 +2974,7 @@ function Fabricante({ orders, products, stock, resellers, chats, cintaArts, curr
         <ChatPanel chats={chats} orders={orders} onSend={(clientEmail, text) => onSendChatMessage(clientEmail, "fabricante", currentEmail, text)} />
       )}
 
-      {tab === "pedidos" && showCreate && <ManualOrderForm products={products} orders={orders} resellers={resellers} mode="novo" onDone={() => setShowCreate(false)} />}
+      {tab === "pedidos" && showCreate && <ManualOrderForm products={products} clientInfos={clientInfos} orders={orders} resellers={resellers} mode="novo" onDone={() => setShowCreate(false)} />}
 
       {tab === "pedidos" && (
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -3076,10 +3149,11 @@ function ProductRow({ p, products, onToggleProduct }) {
   );
 }
 
-function Adm({ bellRole = "adm", orders, products, stock, resellers, chats, cintaArts, currentEmail, onApproveReseller, onRejectReseller, onToggleProduct, onDeleteOrder, onUpdateStatus, onManualResellerToggle, onMarkPaymentReceived, onCreateTestOrder, onSendChatMessage }) {
+function Adm({ bellRole = "adm", clientInfos = [], orders, products, stock, resellers, chats, cintaArts, currentEmail, onApproveReseller, onRejectReseller, onToggleProduct, onDeleteOrder, onUpdateStatus, onManualResellerToggle, onMarkPaymentReceived, onCreateTestOrder, onSendChatMessage }) {
   const [tab, setTab] = useState("visao");
   const [clientSearch, setClientSearch] = useState("");
   const [showManualTools, setShowManualTools] = useState(false);
+  const [editingEmail, setEditingEmail] = useState(null);
   const [showCreateOrder, setShowCreateOrder] = useState(false);
   const openIds = useOpenIds();
   const pendingCintas = (cintaArts || []).filter((a) => a.status === "solicitada" || a.status === "em_analise");
@@ -3129,6 +3203,13 @@ function Adm({ bellRole = "adm", orders, products, stock, resellers, chats, cint
     resellers.forEach((r) => {
       if (!map[r.email]) map[r.email] = { email: r.email, orders: 0, total: 0, lastOrder: null, address: "", whatsapp: "" };
     });
+    clientInfos.forEach((i) => {
+      const c = map[i.email];
+      if (!c) return;
+      if (i.name) c.name = i.name;
+      if (i.phone) c.whatsapp = i.phone;
+      if (i.address) c.address = i.address;
+    });
     return Object.values(map)
       .map((c) => {
         const r = resellers.find((x) => x.email === c.email);
@@ -3136,7 +3217,7 @@ function Adm({ bellRole = "adm", orders, products, stock, resellers, chats, cint
       })
       .filter((c) => (c.email + " " + (c.name || "") + " " + (c.whatsapp || "")).toLowerCase().includes(clientSearch.trim().toLowerCase()))
       .sort((a, b) => (b.lastOrder ? new Date(b.lastOrder) : 0) - (a.lastOrder ? new Date(a.lastOrder) : 0));
-  }, [orders, resellers, clientSearch]);
+  }, [orders, resellers, clientSearch, clientInfos]);
 
   return (
     <div>
@@ -3192,7 +3273,7 @@ function Adm({ bellRole = "adm", orders, products, stock, resellers, chats, cint
         <div>
           <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
             <input
-              placeholder="Buscar por e-mail"
+              placeholder="Buscar por nome, e-mail ou telefone"
               value={clientSearch}
               onChange={(e) => setClientSearch(e.target.value)}
               style={{ padding: 8, borderRadius: 8, border: "1px solid #D3D1C7", minWidth: 220 }}
@@ -3241,6 +3322,9 @@ function Adm({ bellRole = "adm", orders, products, stock, resellers, chats, cint
                     <Badge tone={c.resellerStatus === "ativo" ? "green" : c.resellerStatus === "pendente" ? "gold" : "gray"}>
                       {c.resellerStatus === "cliente final" ? "cliente final" : `revenda: ${c.resellerStatus}`}
                     </Badge>
+                    <Btn variant="ghost" style={{ padding: "4px 10px", fontSize: 12 }} onClick={() => setEditingEmail(editingEmail === c.email ? null : c.email)}>
+                      ✏️ Editar dados
+                    </Btn>
                     <Btn
                       variant="ghost"
                       style={{ padding: "4px 10px", fontSize: 12 }}
@@ -3250,6 +3334,7 @@ function Adm({ bellRole = "adm", orders, products, stock, resellers, chats, cint
                     </Btn>
                   </div>
                 </div>
+                {editingEmail === c.email && <ClientEditForm client={c} orders={orders} onClose={() => setEditingEmail(null)} />}
               </Card>
             ))}
           </div>
@@ -3311,7 +3396,7 @@ function Adm({ bellRole = "adm", orders, products, stock, resellers, chats, cint
               ...orders.map((o) => [o.number != null ? o.number : "", new Date(o.date).toLocaleString("pt-BR"), orderWho(o), fmtBRL(o.total), o.status, paymentLabel(o)]),
             ])}>Imprimir PDF</Btn>
           </div>
-          {showCreateOrder && <ManualOrderForm products={products} orders={orders} resellers={resellers} mode="novo" onDone={() => setShowCreateOrder(false)} />}
+          {showCreateOrder && <ManualOrderForm products={products} clientInfos={clientInfos} orders={orders} resellers={resellers} mode="novo" onDone={() => setShowCreateOrder(false)} />}
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {[...orders].sort((x, y) => new Date(y.date) - new Date(x.date)).map((o) => (
               <OrderCard key={o.id} o={o} open={openIds.isOpen(o.id)} onToggle={() => openIds.toggle(o.id)} onUpdateStatus={onUpdateStatus} onDeleteOrder={onDeleteOrder} onMarkPaymentReceived={onMarkPaymentReceived} />
@@ -3347,6 +3432,7 @@ function AppInner({ onSettings }) {
   const [cadastro, setCadastro] = useState(null);
   const [chats, setChats] = useState([]);
   const [cintaArts, setCintaArts] = useState([]);
+  const [clientInfos, setClientInfos] = useState([]);
 
   const email = user ? user.email.toLowerCase() : null;
 
@@ -3391,6 +3477,7 @@ function AppInner({ onSettings }) {
       else if (key === "metanoia_orders") setOrders(items);
       else if (key === "metanoia_chats") setChats(items);
       else if (key === "metanoia_cintaarts") setCintaArts(items);
+      else if (key === "metanoia_clienteinfo") setClientInfos(items);
       else if (key === "metanoia_settings") onSettings(items);
       else if (key === "metanoia_resellers") setResellers(items);
       else if (key === "metanoia_stock") setStock(items);
@@ -3669,6 +3756,7 @@ function AppInner({ onSettings }) {
 
       {activeRole === "fabricante" && (
         <Fabricante
+          clientInfos={clientInfos}
           orders={orders}
           products={products}
           stock={stock}
@@ -3694,6 +3782,7 @@ function AppInner({ onSettings }) {
             <Btn variant="ghost" onClick={() => setActiveRole("estoque")} style={{ padding: "6px 14px", fontSize: 13 }}>Ir para controle de estoque</Btn>
           </div>
           <Adm
+            clientInfos={clientInfos}
             orders={orders}
             products={products}
             stock={stock}

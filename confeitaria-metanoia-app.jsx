@@ -1066,7 +1066,7 @@ const COURIER_ID_KEY = "metanoia_courier_id";
 function readCourierPhone() {
   try { return localStorage.getItem(COURIER_PHONE_KEY) || ""; } catch (e) { return ""; }
 }
-function deliveryMessage(o, address) {
+function deliveryMessage(o, address, mapsLink) {
   const sm = paymentSummary(o);
   const lines = [];
   lines.push("🛵 *ENTREGA" + (o.number != null ? " — " + fmtOrderNo(o) : "") + "*");
@@ -1074,7 +1074,8 @@ function deliveryMessage(o, address) {
   lines.push("*Cliente:* " + orderWho(o));
   if (o.whatsapp && o.whatsapp !== "-") lines.push("*Telefone:* " + o.whatsapp);
   lines.push("*Endereço:* " + (address || "(não informado)"));
-  if (address) lines.push("📍 *Mapa:* https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(address));
+  const link = (mapsLink || "").trim() || (address ? "https://maps.google.com/?q=" + encodeURIComponent(address) : "");
+  if (link) lines.push("📍 *Mapa:* " + link);
   lines.push("");
   lines.push("*Itens:*");
   o.items.forEach((it) => {
@@ -1099,12 +1100,13 @@ function DeliveryControl({ order }) {
   const couriers = useCouriers();
   const [courierId, setCourierId] = useState(() => { try { return localStorage.getItem(COURIER_ID_KEY) || ""; } catch (e) { return ""; } });
   const [phone, setPhone] = useState(readCourierPhone);
+  const [mapsLink, setMapsLink] = useState("");
   const [newName, setNewName] = useState("");
   const [savedMsg, setSavedMsg] = useState("");
   const [custom, setCustom] = useState(null);
   const [copied, setCopied] = useState(false);
   const address = useAgreed ? agreed.trim() : (placeholderAddr ? "" : order.address);
-  const message = custom != null ? custom : deliveryMessage(order, address);
+  const message = custom != null ? custom : deliveryMessage(order, address, mapsLink);
   const inputStyle = { padding: 6, borderRadius: 8, border: "1px solid #D3D1C7", boxSizing: "border-box" };
 
   function send() {
@@ -1143,6 +1145,8 @@ function DeliveryControl({ order }) {
       {useAgreed && (
         <input placeholder="Rua, número, bairro, cidade, CEP" value={agreed} onChange={(e) => { setAgreed(e.target.value); setCustom(null); }} style={{ ...inputStyle, width: "100%", marginBottom: 8 }} />
       )}
+      <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 4 }}>Link do Google Maps (opcional — cole o link curto de “Compartilhar” do Maps; vazio = o sistema gera pelo endereço):</div>
+      <input placeholder="https://maps.app.goo.gl/..." value={mapsLink} onChange={(e) => { setMapsLink(e.target.value); setCustom(null); }} style={{ ...inputStyle, width: "100%", marginBottom: 8 }} />
       <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 4 }}>Enviar para:</div>
       <select value={courierId} onChange={(e) => setCourierId(e.target.value)} style={{ ...inputStyle, marginBottom: 8, maxWidth: "100%" }}>
         <option value="">Escolher o contato no WhatsApp</option>

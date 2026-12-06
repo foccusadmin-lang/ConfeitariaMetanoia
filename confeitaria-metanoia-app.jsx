@@ -600,6 +600,10 @@ async function saveClienteInfo(email, info) {
     await setDoc(clienteDocRef(email), { nome: info.name, telefone: info.phone, endereco: info.address, updatedAt: new Date().toISOString() }, { merge: true });
   }
 }
+// Google Maps share link of the client's registered address (used when sending a delivery).
+async function saveClienteMapsLink(email, mapsLink) {
+  await setDoc(clienteInfoDocRef(email), { kind: "clienteinfo", email, mapsLink: mapsLink.trim(), updatedAt: new Date().toISOString() }, { merge: true });
+}
 async function saveCliente(email, data) {
   try {
     await setDoc(clienteDocRef(email), { kind: "cliente", email, ...data, updatedAt: new Date().toISOString() });
@@ -909,7 +913,7 @@ function applyClientInfos(orders, infos) {
   return orders.map((o) => {
     const i = byEmail[o.email];
     if (!i) return o;
-    return { ...o, customerName: i.name || o.customerName, whatsapp: i.phone || o.whatsapp, address: i.address || o.address };
+    return { ...o, customerName: i.name || o.customerName, whatsapp: i.phone || o.whatsapp, address: i.address || o.address, mapsLink: i.mapsLink || o.mapsLink };
   });
 }
 
@@ -918,13 +922,14 @@ function ClientEditForm({ client, orders, onClose }) {
   const [name, setName] = useState(client.name || "");
   const [phone, setPhone] = useState(maskPhone(client.whatsapp));
   const [address, setAddress] = useState(client.address || "");
+  const [mapsLink, setMapsLink] = useState(client.mapsLink || "");
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
   async function save() {
     if (!name.trim()) { setErr("Informe o nome."); return; }
     setErr(""); setSaving(true);
     try {
-      await saveClienteInfo(client.email, { name: name.trim(), phone: phone.trim(), address: address.trim() });
+      await saveClienteInfo(client.email, { name: name.trim(), phone: phone.trim(), address: address.trim(), mapsLink: mapsLink.trim() });
       for (const o of orders.filter((x) => x.email === client.email)) {
         const patch = {};
         if (name.trim() && o.customerName !== name.trim()) patch.customerName = name.trim();
@@ -948,6 +953,7 @@ function ClientEditForm({ client, orders, onClose }) {
         <input placeholder="Telefone/WhatsApp (00) 00000-0000" inputMode="tel" maxLength={15} value={phone} onChange={(e) => setPhone(maskPhone(e.target.value))} style={inputStyle} />
       </div>
       <input placeholder="Endereço" value={address} onChange={(e) => setAddress(e.target.value)} style={{ ...inputStyle, marginBottom: 8 }} />
+      <input placeholder="Link do Google Maps do endereço (opcional) https://maps.app.goo.gl/..." value={mapsLink} onChange={(e) => setMapsLink(e.target.value)} style={{ ...inputStyle, marginBottom: 8 }} />
       {err && <div style={{ color: "#C4394A", fontSize: 12, marginBottom: 8 }}>{err}</div>}
       <div style={{ display: "flex", gap: 8 }}>
         <Btn disabled={saving} style={{ padding: "6px 14px", fontSize: 13 }} onClick={save}>{saving ? "Salvando…" : "Salvar dados"}</Btn>
@@ -1100,7 +1106,8 @@ function DeliveryControl({ order }) {
   const couriers = useCouriers();
   const [courierId, setCourierId] = useState(() => { try { return localStorage.getItem(COURIER_ID_KEY) || ""; } catch (e) { return ""; } });
   const [phone, setPhone] = useState(readCourierPhone);
-  const [mapsLink, setMapsLink] = useState("");
+  const [mapsLink, setMapsLink] = useState(order.mapsLink || "");
+  const [linkSaved, setLinkSaved] = useState(false);
   const [newName, setNewName] = useState("");
   const [savedMsg, setSavedMsg] = useState("");
   const [custom, setCustom] = useState(null);
@@ -1115,6 +1122,11 @@ function DeliveryControl({ order }) {
     try { localStorage.setItem(COURIER_ID_KEY, courierId); localStorage.setItem(COURIER_PHONE_KEY, phone); } catch (e) { /* storage unavailable */ }
     const to = digits ? (digits.length <= 11 ? "55" + digits : digits) : "";
     window.open("https://wa.me/" + to + "?text=" + encodeURIComponent(message), "_blank", "noopener");
+  }
+  async function saveLink() {
+    await saveClienteMapsLink(order.email, mapsLink);
+    setLinkSaved(true);
+    setTimeout(() => setLinkSaved(false), 3000);
   }
   async function saveCourier() {
     if (!newName.trim() || phone.replace(/[^0-9]/g, "").length < 10) { setSavedMsg("Informe o nome e o WhatsApp com DDD."); return; }
@@ -1135,11 +1147,11 @@ function DeliveryControl({ order }) {
       <div style={{ fontWeight: 700, fontSize: 13, color: "#3D2419", marginBottom: 8 }}>Enviar ao entregador (WhatsApp)</div>
       <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 4 }}>Endereço da entrega:</div>
       <label style={{ display: "flex", gap: 6, alignItems: "flex-start", fontSize: 13, marginBottom: 4 }}>
-        <input type="radio" checked={!useAgreed} disabled={placeholderAddr} onChange={() => { setUseAgreed(false); setCustom(null); }} style={{ marginTop: 3 }} />
+        <input type="radio" checked={!useAgreed} disabled={placeholderAddr} onChange={() => { setUseAgreed(false); setMapsLink(order.mapsLink || ""); setCustom(null); }} style={{ marginTop: 3 }} />
         <span>Endereço cadastrado: <span style={{ color: "#5F5E5A" }}>{placeholderAddr ? "não informado" : order.address}</span></span>
       </label>
       <label style={{ display: "flex", gap: 6, alignItems: "flex-start", fontSize: 13, marginBottom: 6 }}>
-        <input type="radio" checked={useAgreed} onChange={() => { setUseAgreed(true); setCustom(null); }} style={{ marginTop: 3 }} />
+        <input type="radio" checked={useAgreed} onChange={() => { setUseAgreed(true); setMapsLink(""); setCustom(null); }} style={{ marginTop: 3 }} />
         <span>Endereço combinado (diferente do cadastrado)</span>
       </label>
       {useAgreed && (
@@ -1147,6 +1159,13 @@ function DeliveryControl({ order }) {
       )}
       <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 4 }}>Link do Google Maps (opcional — cole o link curto de “Compartilhar” do Maps; vazio = o sistema gera pelo endereço):</div>
       <input placeholder="https://maps.app.goo.gl/..." value={mapsLink} onChange={(e) => { setMapsLink(e.target.value); setCustom(null); }} style={{ ...inputStyle, width: "100%", marginBottom: 8 }} />
+      {!useAgreed && mapsLink.trim() && mapsLink.trim() !== (order.mapsLink || "") && (
+        <div style={{ marginBottom: 8 }}>
+          <Btn variant="ghost" style={{ padding: "4px 10px", fontSize: 12 }} onClick={saveLink}>💾 Salvar este link no cadastro do cliente</Btn>
+          {linkSaved && <span style={{ fontSize: 12, color: "#27500A", marginLeft: 8 }}>Salvo!</span>}
+        </div>
+      )}
+      {!useAgreed && order.mapsLink && mapsLink.trim() === order.mapsLink && <div style={{ fontSize: 12, color: "#27500A", marginBottom: 8 }}>✓ Link salvo no cadastro do cliente.</div>}
       <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 4 }}>Enviar para:</div>
       <select value={courierId} onChange={(e) => setCourierId(e.target.value)} style={{ ...inputStyle, marginBottom: 8, maxWidth: "100%" }}>
         <option value="">Escolher o contato no WhatsApp</option>
@@ -3507,6 +3526,7 @@ function Adm({ bellRole = "adm", clientInfos = [], orders: ordersRaw, products, 
       if (i.name) c.name = i.name;
       if (i.phone) c.whatsapp = i.phone;
       if (i.address) c.address = i.address;
+      if (i.mapsLink) c.mapsLink = i.mapsLink;
     });
     return Object.values(map)
       .map((c) => {

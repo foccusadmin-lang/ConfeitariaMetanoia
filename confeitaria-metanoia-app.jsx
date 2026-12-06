@@ -932,6 +932,108 @@ function ClientEditForm({ client, orders, onClose }) {
   );
 }
 
+// Staff edit of an order's items after it was placed (e.g. already in
+// production): change quantities, drop a flavor (qty 0) or add one. Prices of
+// lines already in the order are kept; new lines use today's price for the
+// order's profile. Returns (acerto) are preserved and the total recomputed.
+function ItemsControl({ order, products }) {
+  const [open, setOpen] = useState(false);
+  const [qtys, setQtys] = useState({});
+  const [adds, setAdds] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
+  const inputStyle = { width: 56, padding: 4, borderRadius: 6, border: "1px solid #D3D1C7" };
+  const standardIds = new Set(order.items.filter((it) => !it.customBand).map((it) => it.productId));
+  const extras = products.filter((p) => !standardIds.has(p.id));
+
+  function start() {
+    setQtys(Object.fromEntries(order.items.map((it, i) => [i, String(it.qty)])));
+    setAdds({});
+    setErr("");
+    setOpen(true);
+  }
+  const newItems = [
+    ...order.items.map((it, i) => ({ ...it, qty: Number(qtys[i]) })),
+    ...extras.filter((p) => Number(adds[p.id]) > 0).map((p) => ({ productId: p.id, flavor: p.flavor, qty: Number(adds[p.id]), unitPrice: productPrice(p, order.role) })),
+  ];
+  const valid = newItems.every((it) => Number.isInteger(it.qty) && it.qty >= (it.returned || 0));
+  const kept = newItems.filter((it) => it.qty > 0 || (it.returned || 0) > 0);
+  const newOriginal = Math.round(kept.reduce((s2, it) => s2 + it.qty * it.unitPrice, 0) * 100) / 100;
+  const retValue = kept.reduce((s2, it) => s2 + (it.returned || 0) * it.unitPrice, 0);
+  const newTotal = Math.max(0, Math.round((newOriginal - retValue) * 100) / 100);
+
+  async function save() {
+    if (!valid) { setErr("Quantidade inválida (use números inteiros e não menos que o já devolvido)."); return; }
+    if (kept.length === 0) { setErr("O pedido precisa ter ao menos um item. Para cancelar, mude o status."); return; }
+    setErr(""); setSaving(true);
+    try {
+      const patch = {
+        items: kept,
+        total: newTotal,
+        itemsLog: [...(order.itemsLog || []), { at: new Date().toISOString(), from: order.total, to: newTotal }],
+      };
+      if (order.originalTotal != null || retValue > 0) {
+        patch.originalTotal = newOriginal;
+        patch.returnedValue = retValue;
+        patch.returnedUnits = kept.reduce((s2, it) => s2 + (it.returned || 0), 0);
+      }
+      if (order.paymentType === "consignado" && Array.isArray(order.payments) && order.payments.length > 0) {
+        const paid = order.payments.reduce((s2, p) => s2 + (Number(p.amount) || 0), 0);
+        patch.paymentStatus = paid >= newTotal - 0.005 ? "pago" : "pendente";
+      }
+      await setDoc(orderDocRef(order.id), patch, { merge: true });
+      setOpen(false);
+    } catch (e) {
+      console.error("items edit error", e);
+      setErr("Não foi possível salvar. Tente de novo.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!open) {
+    return <Btn variant="ghost" style={{ padding: "6px 12px", fontSize: 13, marginBottom: 8 }} onClick={start}>✏️ Alterar itens</Btn>;
+  }
+  return (
+    <div style={{ border: "1px solid #E4E1D6", borderRadius: 10, padding: 10, marginBottom: 8, background: "#FBFAF6" }}>
+      <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 8 }}>Alterar itens do pedido — zere a quantidade para retirar um sabor. Itens já no pedido mantêm o preço original.</div>
+      {order.items.map((it, i) => (
+        <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, marginBottom: 6, flexWrap: "wrap" }}>
+          <input type="number" min={it.returned || 0} value={qtys[i] ?? ""} onChange={(e) => setQtys((q) => ({ ...q, [i]: e.target.value }))} style={inputStyle} />
+          <span>Brownie {it.flavor}{it.customBand ? " (cinta personalizada)" : ""} — {fmtBRL(it.unitPrice)}</span>
+          {(it.returned || 0) > 0 && <span style={{ color: "#C4577A", fontSize: 12 }}>↩ {it.returned} devolvido(s)</span>}
+        </div>
+      ))}
+      {extras.length > 0 && (
+        <>
+          <div style={{ fontSize: 12, color: "#8A7A63", margin: "8px 0 6px" }}>Adicionar outros sabores ({order.role === "revenda" ? "preço revenda" : "preço cliente"}):</div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 6, marginBottom: 8 }}>
+            {extras.map((p) => (
+              <div key={p.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 13, border: "1px solid #D3D1C7", borderRadius: 8, padding: "4px 8px" }}>
+                <span>{p.flavor} <span style={{ color: "#8A7A63", fontSize: 11 }}>{fmtBRL(productPrice(p, order.role))}</span></span>
+                <input type="number" min={0} value={adds[p.id] || ""} onChange={(e) => setAdds((a) => ({ ...a, [p.id]: e.target.value }))} style={{ ...inputStyle, width: 48 }} />
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+      <div style={{ fontSize: 13, marginBottom: 8 }}>
+        Total: <b>{fmtBRL(newTotal)}</b>{newTotal !== order.total && <span style={{ color: "#8A7A63" }}> (era {fmtBRL(order.total)})</span>}
+      </div>
+      {err && <div style={{ color: "#C4394A", fontSize: 12, marginBottom: 8 }}>{err}</div>}
+      <div style={{ display: "flex", gap: 8 }}>
+        <Btn disabled={saving} style={{ padding: "6px 14px", fontSize: 13 }} onClick={save}>{saving ? "Salvando…" : "Salvar alterações"}</Btn>
+        <Btn variant="ghost" style={{ padding: "6px 14px", fontSize: 13 }} onClick={() => setOpen(false)}>Cancelar</Btn>
+      </div>
+      {(order.itemsLog || []).length > 0 && (
+        <div style={{ fontSize: 11, color: "#8A7A63", marginTop: 8 }}>
+          {order.itemsLog.map((l, i) => <div key={i}>Itens alterados em {new Date(l.at).toLocaleString("pt-BR")}: {fmtBRL(l.from)} → {fmtBRL(l.to)}</div>)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // Staff can correct the order's date/time (e.g. an order entered late). The
 // first original date is kept; a consignado due date follows the new date.
 function DateControl({ order }) {
@@ -2806,7 +2908,7 @@ function useOpenIds() {
   };
 }
 
-function OrderCard({ o, open, onToggle, onUpdateStatus, onDeleteOrder, onMarkPaymentReceived }) {
+function OrderCard({ o, products = [], open, onToggle, onUpdateStatus, onDeleteOrder, onMarkPaymentReceived }) {
   if (!open) {
     // collapsed: one compact summary row
     return (
@@ -2863,6 +2965,7 @@ function OrderCard({ o, open, onToggle, onUpdateStatus, onDeleteOrder, onMarkPay
       <div style={{ fontWeight: 700, marginBottom: 8 }}>{fmtBRL(o.total)}</div>
       <ReturnsControl order={o} />
       {!o.isTest && <DateControl order={o} />}
+      {!o.isTest && o.status !== STATUS_CANCELLED && <ItemsControl order={o} products={products} />}
       {o.deliveryPhoto && (
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
           <img src={o.deliveryPhoto} alt="Foto da entrega" style={{ width: 56, height: 56, borderRadius: 8, objectFit: "cover" }} />
@@ -2980,7 +3083,7 @@ function Fabricante({ clientInfos = [], orders, products, stock, resellers, chat
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         {sorted.length === 0 && <div style={{ fontSize: 13, color: "#8A7A63" }}>Nenhum pedido ainda.</div>}
         {sorted.map((o) => (
-          <OrderCard key={o.id} o={o} open={openIds.isOpen(o.id)} onToggle={() => openIds.toggle(o.id)} onUpdateStatus={onUpdateStatus} onDeleteOrder={onDeleteOrder} onMarkPaymentReceived={onMarkPaymentReceived} />
+          <OrderCard key={o.id} o={o} products={products} open={openIds.isOpen(o.id)} onToggle={() => openIds.toggle(o.id)} onUpdateStatus={onUpdateStatus} onDeleteOrder={onDeleteOrder} onMarkPaymentReceived={onMarkPaymentReceived} />
         ))}
       </div>
       )}
@@ -3399,7 +3502,7 @@ function Adm({ bellRole = "adm", clientInfos = [], orders, products, stock, rese
           {showCreateOrder && <ManualOrderForm products={products} clientInfos={clientInfos} orders={orders} resellers={resellers} mode="novo" onDone={() => setShowCreateOrder(false)} />}
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {[...orders].sort((x, y) => new Date(y.date) - new Date(x.date)).map((o) => (
-              <OrderCard key={o.id} o={o} open={openIds.isOpen(o.id)} onToggle={() => openIds.toggle(o.id)} onUpdateStatus={onUpdateStatus} onDeleteOrder={onDeleteOrder} onMarkPaymentReceived={onMarkPaymentReceived} />
+              <OrderCard key={o.id} o={o} products={products} open={openIds.isOpen(o.id)} onToggle={() => openIds.toggle(o.id)} onUpdateStatus={onUpdateStatus} onDeleteOrder={onDeleteOrder} onMarkPaymentReceived={onMarkPaymentReceived} />
             ))}
           </div>
         </div>

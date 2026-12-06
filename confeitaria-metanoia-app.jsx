@@ -866,6 +866,49 @@ function PaymentBadge({ order, editable }) {
   );
 }
 
+// Staff can correct the order's date/time (e.g. an order entered late). The
+// first original date is kept; a consignado due date follows the new date.
+function DateControl({ order }) {
+  const [open, setOpen] = useState(false);
+  const [val, setVal] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
+  async function save() {
+    const d = new Date(val);
+    if (isNaN(d.getTime())) { setErr("Data/hora inválida."); return; }
+    setErr(""); setSaving(true);
+    try {
+      const patch = { date: d.toISOString(), originalDate: order.originalDate || order.date };
+      if (order.paymentType === "consignado") {
+        const due = new Date(d);
+        due.setDate(due.getDate() + RESELLER_PAYMENT_DAYS);
+        patch.paymentDueDate = due.toISOString();
+      }
+      await setDoc(orderDocRef(order.id), patch, { merge: true });
+      setOpen(false);
+    } finally {
+      setSaving(false);
+    }
+  }
+  if (!open) {
+    return <Btn variant="ghost" style={{ padding: "6px 12px", fontSize: 13, marginBottom: 8 }} onClick={() => { setVal(toLocalInputValue(new Date(order.date))); setOpen(true); }}>📅 Alterar data</Btn>;
+  }
+  return (
+    <div style={{ border: "1px solid #E4E1D6", borderRadius: 10, padding: 10, marginBottom: 8, background: "#FBFAF6" }}>
+      <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 6 }}>
+        Data do pedido (atual: {new Date(order.date).toLocaleString("pt-BR")}){order.paymentType === "consignado" ? " — o vencimento do consignado acompanha a nova data" : ""}
+      </div>
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+        <input type="datetime-local" value={val} onChange={(e) => setVal(e.target.value)} style={{ padding: 6, borderRadius: 8, border: "1px solid #D3D1C7" }} />
+        <Btn disabled={saving} style={{ padding: "6px 12px", fontSize: 13 }} onClick={save}>{saving ? "Salvando…" : "Salvar data"}</Btn>
+        <Btn variant="ghost" style={{ padding: "6px 12px", fontSize: 13 }} onClick={() => { setOpen(false); setErr(""); }}>Cancelar</Btn>
+      </div>
+      {err && <div style={{ color: "#C4394A", fontSize: 12, marginTop: 6 }}>{err}</div>}
+      {order.originalDate && <div style={{ fontSize: 11, color: "#8A7A63", marginTop: 6 }}>Data original: {new Date(order.originalDate).toLocaleString("pt-BR")}</div>}
+    </div>
+  );
+}
+
 // Compact payment state for consignado orders: pago / parcial / pendente + what is still open.
 function PayStatusBadge({ order }) {
   const sm = paymentSummary(order);
@@ -2747,6 +2790,7 @@ function OrderCard({ o, open, onToggle, onUpdateStatus, onDeleteOrder, onMarkPay
       </div>
       <div style={{ fontWeight: 700, marginBottom: 8 }}>{fmtBRL(o.total)}</div>
       <ReturnsControl order={o} />
+      {!o.isTest && <DateControl order={o} />}
       {o.deliveryPhoto && (
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
           <img src={o.deliveryPhoto} alt="Foto da entrega" style={{ width: 56, height: 56, borderRadius: 8, objectFit: "cover" }} />

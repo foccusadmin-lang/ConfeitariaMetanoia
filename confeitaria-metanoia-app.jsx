@@ -169,9 +169,12 @@ function cintaCreationFees(existingArts, count, bandFees) {
 // Band fees are editable by adm/fabricante (stored in the shared
 // "metanoia_settings" document); the constants above are the defaults.
 const DEFAULT_CINTA_FEES = { print: CINTA_PRINT_UNIT, first: CINTA_ART_FIRST_FEE, extra: CINTA_ART_EXTRA_FEE };
-const SettingsContext = createContext({ cintaFees: DEFAULT_CINTA_FEES });
+const SettingsContext = createContext({ cintaFees: DEFAULT_CINTA_FEES, couriers: [] });
 function useCintaFees() {
   return useContext(SettingsContext).cintaFees;
+}
+function useCouriers() {
+  return useContext(SettingsContext).couriers || [];
 }
 function mergeSettings(raw) {
   const pos = (v, d) => (typeof v === "number" && v >= 0 && Number.isFinite(v) ? v : d);
@@ -182,6 +185,7 @@ function mergeSettings(raw) {
       first: pos(r.cintaArtFirstFee, DEFAULT_CINTA_FEES.first),
       extra: pos(r.cintaArtExtraFee, DEFAULT_CINTA_FEES.extra),
     },
+    couriers: Array.isArray(r.couriers) ? r.couriers.filter((c) => c && c.id && c.phone) : [],
   };
 }
 function fileToCompressedDataURL(file, maxW = 480, quality = 0.6) {
@@ -474,6 +478,13 @@ async function save(key, value) {
   } catch (e) {
     console.error("storage write error", e);
   }
+}
+// Writes only the given fields of the shared settings doc, leaving the others alone.
+async function saveSettingsPatch(patch) {
+  await setDoc(docRef("metanoia_settings"), { items: patch }, { merge: true });
+}
+function courierLabel(c, i) {
+  return "Entregador " + String(i + 1).padStart(2, "0") + " - " + c.name;
 }
 async function saveOrder(order) {
   try {
@@ -1051,6 +1062,7 @@ function ItemsControl({ order, products }) {
 // Forward an order to the delivery person on WhatsApp: address (the client's
 // registered one or one agreed for this delivery), items, values and payment.
 const COURIER_PHONE_KEY = "metanoia_courier_phone";
+const COURIER_ID_KEY = "metanoia_courier_id";
 function readCourierPhone() {
   try { return localStorage.getItem(COURIER_PHONE_KEY) || ""; } catch (e) { return ""; }
 }
@@ -1083,6 +1095,8 @@ function DeliveryControl({ order }) {
   const [open, setOpen] = useState(false);
   const [useAgreed, setUseAgreed] = useState(placeholderAddr);
   const [agreed, setAgreed] = useState("");
+  const couriers = useCouriers();
+  const [courierId, setCourierId] = useState(() => { try { return localStorage.getItem(COURIER_ID_KEY) || ""; } catch (e) { return ""; } });
   const [phone, setPhone] = useState(readCourierPhone);
   const [custom, setCustom] = useState(null);
   const [copied, setCopied] = useState(false);
@@ -1091,8 +1105,9 @@ function DeliveryControl({ order }) {
   const inputStyle = { padding: 6, borderRadius: 8, border: "1px solid #D3D1C7", boxSizing: "border-box" };
 
   function send() {
-    const digits = phone.replace(/[^0-9]/g, "");
-    try { localStorage.setItem(COURIER_PHONE_KEY, phone); } catch (e) { /* storage unavailable */ }
+    const chosen = couriers.find((c) => c.id === courierId);
+    const digits = (chosen ? chosen.phone : courierId === "outro" ? phone : "").replace(/[^0-9]/g, "");
+    try { localStorage.setItem(COURIER_ID_KEY, courierId); localStorage.setItem(COURIER_PHONE_KEY, phone); } catch (e) { /* storage unavailable */ }
     const to = digits ? (digits.length <= 11 ? "55" + digits : digits) : "";
     window.open("https://wa.me/" + to + "?text=" + encodeURIComponent(message), "_blank", "noopener");
   }
@@ -1118,8 +1133,15 @@ function DeliveryControl({ order }) {
       {useAgreed && (
         <input placeholder="Rua, número, bairro, cidade, CEP" value={agreed} onChange={(e) => { setAgreed(e.target.value); setCustom(null); }} style={{ ...inputStyle, width: "100%", marginBottom: 8 }} />
       )}
-      <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 4 }}>WhatsApp do entregador (opcional — vazio = você escolhe o contato no WhatsApp):</div>
-      <input placeholder="(00) 00000-0000" inputMode="tel" maxLength={15} value={phone} onChange={(e) => setPhone(maskPhone(e.target.value))} style={{ ...inputStyle, width: 180, marginBottom: 8 }} />
+      <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 4 }}>Enviar para:</div>
+      <select value={courierId} onChange={(e) => setCourierId(e.target.value)} style={{ ...inputStyle, marginBottom: 8, maxWidth: "100%" }}>
+        <option value="">Escolher o contato no WhatsApp</option>
+        {couriers.map((c, i) => <option key={c.id} value={c.id}>{courierLabel(c, i)} · {c.phone}</option>)}
+        <option value="outro">Outro número…</option>
+      </select>
+      {courierId === "outro" && (
+        <input placeholder="(00) 00000-0000" inputMode="tel" maxLength={15} value={phone} onChange={(e) => setPhone(maskPhone(e.target.value))} style={{ ...inputStyle, width: 180, marginBottom: 8, display: "block" }} />
+      )}
       <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 4 }}>Mensagem (pode editar antes de enviar):</div>
       <textarea value={message} onChange={(e) => setCustom(e.target.value)} rows={10} style={{ ...inputStyle, width: "100%", fontFamily: "inherit", fontSize: 13, marginBottom: 8 }} />
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -3274,7 +3296,7 @@ function CintaFeesEditor() {
     if ([n.print, n.first, n.extra].some((x) => !(x >= 0 && x <= 9999)) || !(n.print > 0)) { setErr("Informe valores válidos (a taxa de impressão precisa ser maior que zero)."); setMsg(""); return; }
     setErr(""); setSaving(true);
     try {
-      await save("metanoia_settings", { cintaPrintUnit: n.print, cintaArtFirstFee: n.first, cintaArtExtraFee: n.extra });
+      await saveSettingsPatch({ cintaPrintUnit: n.print, cintaArtFirstFee: n.first, cintaArtExtraFee: n.extra });
       setMsg("Taxas salvas!");
       setTimeout(() => setMsg(""), 3000);
     } finally {
@@ -3296,6 +3318,54 @@ function CintaFeesEditor() {
         {msg && <span style={{ fontSize: 12, color: "#27500A" }}>{msg}</span>}
         {err && <span style={{ fontSize: 12, color: "#C4394A" }}>{err}</span>}
       </div>
+    </Card>
+  );
+}
+
+// Delivery people (name + WhatsApp), kept in the shared settings so every
+// staff device sees the same list; used by "Enviar ao entregador".
+function CouriersEditor() {
+  const couriers = useCouriers();
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
+  const inputStyle = { padding: 6, borderRadius: 8, border: "1px solid #D3D1C7", boxSizing: "border-box" };
+  async function add() {
+    if (!name.trim()) { setErr("Informe o nome do entregador."); return; }
+    if (phone.replace(/[^0-9]/g, "").length < 10) { setErr("Informe o WhatsApp com DDD."); return; }
+    setErr(""); setSaving(true);
+    try {
+      await saveSettingsPatch({ couriers: [...couriers, { id: uid(), name: name.trim(), phone }] });
+      setName(""); setPhone("");
+    } finally {
+      setSaving(false);
+    }
+  }
+  async function remove(id) {
+    if (!window.confirm("Remover este entregador?")) return;
+    await saveSettingsPatch({ couriers: couriers.filter((c) => c.id !== id) });
+  }
+  return (
+    <Card style={{ marginBottom: 14 }}>
+      <div style={{ fontWeight: 700, color: "#3D2419", marginBottom: 4 }}>Entregadores</div>
+      <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 10 }}>
+        Usados no botão “🛵 Enviar ao entregador” dos pedidos. Os números ficam só dentro do sistema.
+      </div>
+      {couriers.length === 0 && <div style={{ fontSize: 13, color: "#8A7A63", marginBottom: 8 }}>Nenhum entregador cadastrado.</div>}
+      {couriers.map((c, i) => (
+        <div key={c.id} style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 13, marginBottom: 6, flexWrap: "wrap" }}>
+          <span style={{ fontWeight: 700 }}>{courierLabel(c, i)}</span>
+          <span style={{ color: "#5F5E5A" }}>{c.phone}</span>
+          <Btn variant="ghost" style={{ padding: "2px 10px", fontSize: 12 }} onClick={() => remove(c.id)}>Remover</Btn>
+        </div>
+      ))}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 8 }}>
+        <input placeholder="Nome do entregador" value={name} onChange={(e) => setName(e.target.value)} style={{ ...inputStyle, minWidth: 180 }} />
+        <input placeholder="(00) 00000-0000" inputMode="tel" maxLength={15} value={phone} onChange={(e) => setPhone(maskPhone(e.target.value))} style={{ ...inputStyle, width: 150 }} />
+        <Btn disabled={saving} style={{ padding: "6px 14px", fontSize: 13 }} onClick={add}>{saving ? "Salvando…" : "Adicionar"}</Btn>
+      </div>
+      {err && <div style={{ color: "#C4394A", fontSize: 12, marginTop: 6 }}>{err}</div>}
     </Card>
   );
 }
@@ -3570,6 +3640,7 @@ function Adm({ bellRole = "adm", clientInfos = [], orders: ordersRaw, products, 
       )}
 
       {tab === "produtos" && <CintaFeesEditor />}
+      {tab === "produtos" && <CouriersEditor />}
 
       {tab === "produtos" && (
         <Card>

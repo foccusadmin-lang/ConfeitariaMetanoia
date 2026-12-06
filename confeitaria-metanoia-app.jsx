@@ -113,6 +113,15 @@ const PAYMENT_METHODS = ["Pix", "Cartão de crédito", "Cartão de débito", "Di
 // They get a stable pseudo e-mail (from the phone) so the rest of the app,
 // which groups everything by o.email, keeps working.
 const WALKIN_DOMAIN = "@sem-email.local";
+// Brazilian phone mask while typing: (11) 91234-5678 (cell) or (11) 1234-5678.
+function maskPhone(v) {
+  const d = String(v || "").replace(/D/g, "").slice(0, 11);
+  if (d.length === 0) return "";
+  if (d.length <= 2) return "(" + d;
+  if (d.length <= 6) return "(" + d.slice(0, 2) + ") " + d.slice(2);
+  if (d.length <= 10) return "(" + d.slice(0, 2) + ") " + d.slice(2, 6) + (d.length > 6 ? "-" + d.slice(6) : "");
+  return "(" + d.slice(0, 2) + ") " + d.slice(2, 7) + "-" + d.slice(7);
+}
 function isWalkInEmail(email) { return typeof email === "string" && email.endsWith(WALKIN_DOMAIN); }
 function orderWho(o) {
   if (o.customerName) return o.customerName;
@@ -1234,7 +1243,7 @@ function CadastroForm({ onSave }) {
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
         <input placeholder="Endereço" value={endereco} onChange={(e) => setEndereco(e.target.value)} style={inputStyle} />
-        <input placeholder="Telefone/WhatsApp" value={telefone} onChange={(e) => setTelefone(e.target.value)} style={inputStyle} />
+        <input placeholder="Telefone/WhatsApp (00) 00000-0000" inputMode="tel" maxLength={15} value={telefone} onChange={(e) => setTelefone(maskPhone(e.target.value))} style={inputStyle} />
       </div>
       {err && <div style={{ color: "#C4394A", fontSize: 12, marginBottom: 8 }}>{err}</div>}
       <Btn style={{ width: "100%" }} disabled={saving} onClick={handleSave}>{saving ? "Salvando…" : "Salvar cadastro"}</Btn>
@@ -1952,7 +1961,7 @@ function Storefront({ email, role, products, orders, resellerInfo, cadastro, onS
                     )}
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 12 }}>
                       <input placeholder="Endereço de entrega" value={addr} onChange={(e) => setAddr(e.target.value)} style={{ padding: 8, borderRadius: 8, border: "1px solid #D3D1C7" }} />
-                      <input placeholder="WhatsApp" value={whats} onChange={(e) => setWhats(e.target.value)} style={{ padding: 8, borderRadius: 8, border: "1px solid #D3D1C7" }} />
+                      <input placeholder="WhatsApp (00) 00000-0000" inputMode="tel" maxLength={15} value={whats} onChange={(e) => setWhats(maskPhone(e.target.value))} style={{ padding: 8, borderRadius: 8, border: "1px solid #D3D1C7" }} />
                     </div>
                     {role === "cliente" && (
                       <div style={{ marginTop: 12, padding: 10, borderRadius: 8, border: "1px solid #D3D1C7" }}>
@@ -2243,7 +2252,7 @@ function ManualClienteForm() {
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
         <input placeholder="Endereço" value={endereco} onChange={(e) => setEndereco(e.target.value)} style={inputStyle} />
-        <input placeholder="Telefone/WhatsApp" value={telefone} onChange={(e) => setTelefone(e.target.value)} style={inputStyle} />
+        <input placeholder="Telefone/WhatsApp (00) 00000-0000" inputMode="tel" maxLength={15} value={telefone} onChange={(e) => setTelefone(maskPhone(e.target.value))} style={inputStyle} />
       </div>
       {err && <div style={{ color: "#C4394A", fontSize: 12, marginBottom: 8 }}>{err}</div>}
       {msg && <div style={{ color: "#27500A", fontSize: 12, marginBottom: 8 }}>{msg}</div>}
@@ -2310,7 +2319,7 @@ function ManualOrderForm({ products, orders = [], resellers = [], mode = "antigo
       setName(hit.name);
       setPicked(hit.email);
       setRole(hit.role);
-      setWhatsapp(hit.whatsapp || "");
+      setWhatsapp(maskPhone(hit.whatsapp));
       setEmail(isWalkInEmail(hit.email) ? "" : hit.email);
       setAddress(hit.address || "");
       setQtyByProduct({});
@@ -2429,7 +2438,7 @@ function ManualOrderForm({ products, orders = [], resellers = [], mode = "antigo
             </select>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
-            <input placeholder="WhatsApp/telefone *" value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} style={inputStyle} />
+            <input placeholder="WhatsApp/telefone * (00) 00000-0000" inputMode="tel" maxLength={15} value={whatsapp} onChange={(e) => setWhatsapp(maskPhone(e.target.value))} style={inputStyle} />
             <input placeholder="E-mail (opcional)" value={email} onChange={(e) => setEmail(e.target.value)} style={inputStyle} />
           </div>
         </>
@@ -2450,7 +2459,7 @@ function ManualOrderForm({ products, orders = [], resellers = [], mode = "antigo
       </div>
       <div style={{ display: "grid", gridTemplateColumns: novo ? "1fr 1fr" : "1fr 1fr 1fr", gap: 8, marginBottom: 8 }}>
         <input placeholder={novo ? "Endereço de entrega (opcional)" : "Endereço (opcional)"} value={address} onChange={(e) => setAddress(e.target.value)} style={inputStyle} />
-        {!novo && <input placeholder="WhatsApp (opcional)" value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} style={inputStyle} />}
+        {!novo && <input placeholder="WhatsApp (opcional)" inputMode="tel" maxLength={15} value={whatsapp} onChange={(e) => setWhatsapp(maskPhone(e.target.value))} style={inputStyle} />}
         <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)} style={inputStyle}>
           <option value="">Forma de pagamento</option>
           {PAYMENT_METHODS.map((pm) => <option key={pm} value={pm}>{pm}</option>)}

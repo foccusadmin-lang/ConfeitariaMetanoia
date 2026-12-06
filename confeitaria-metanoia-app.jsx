@@ -525,7 +525,28 @@ async function saveOrderReturns(order, returnedByIdx) {
     items, total, originalTotal, returnedUnits, returnedValue,
     returnLog: [...(order.returnLog || []), { at: new Date().toISOString(), units: returnedUnits - prevUnits, value: returnedValue - prevValue }],
   };
+  if (order.paymentType === "consignado" && Array.isArray(order.payments) && order.payments.length > 0) {
+    const paid = order.payments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    patch.paymentStatus = paid >= total - 0.005 ? "pago" : "pendente";
+  }
   await setDoc(orderDocRef(order.id), patch, { merge: true });
+}
+// Consignado pode ser pago de uma vez ou em parcelas (ex.: segunda e sexta).
+// Cada recebimento fica em order.payments = [{ id, amount, at, note }] e o
+// que falta é sempre total - recebido (o total já desconta as devoluções).
+// Pedidos antigos marcados como "pago" sem histórico contam como quitados.
+function paymentSummary(o) {
+  const payments = Array.isArray(o.payments) ? o.payments : [];
+  const legacyPaid = payments.length === 0 && o.paymentStatus === "pago";
+  const paid = Math.round((legacyPaid ? o.total : payments.reduce((s, p) => s + (Number(p.amount) || 0), 0)) * 100) / 100;
+  const balance = Math.max(0, Math.round((o.total - paid) * 100) / 100);
+  return { payments, paid, balance, legacyPaid, partial: paid > 0 && balance > 0 };
+}
+async function saveOrderPayments(order, payments) {
+  const paid = payments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const quitado = payments.length > 0 && paid >= order.total - 0.005;
+  const last = payments.reduce((m, p) => (!m || new Date(p.at) > new Date(m) ? p.at : m), null);
+  await setDoc(orderDocRef(order.id), { payments, paymentStatus: quitado ? "pago" : "pendente", paidAt: quitado ? last : null }, { merge: true });
 }
 // How an order is being paid, in one label (consignado wins over any method).
 function paymentLabel(o) {
@@ -842,6 +863,82 @@ function PaymentBadge({ order, editable }) {
     <span style={{ background: c.bg, color: c.fg, border: "1px solid " + c.fg + "55", fontSize: 12, fontWeight: 700, padding: "3px 10px", borderRadius: 999, whiteSpace: "nowrap" }}>
       💳 {label}
     </span>
+  );
+}
+
+// Compact payment state for consignado orders: pago / parcial / pendente + what is still open.
+function PayStatusBadge({ order }) {
+  const sm = paymentSummary(order);
+  if (sm.balance <= 0.005) return <Badge tone="green">pago</Badge>;
+  return <Badge tone="gold">{sm.partial ? "pago parcial" : "pagamento pendente"} · em aberto {fmtBRL(sm.balance)}</Badge>;
+}
+
+// Baixa de pagamentos do consignado: registra cada valor recebido (com data),
+// mostra recebido / em aberto e o histórico.
+function PaymentsControl({ order, onReceiveAll }) {
+  const sm = paymentSummary(order);
+  const [amount, setAmount] = useState("");
+  const [day, setDay] = useState(() => toLocalInputValue(new Date()).slice(0, 10));
+  const [note, setNote] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
+  const inputStyle = { padding: 6, borderRadius: 8, border: "1px solid #D3D1C7", boxSizing: "border-box" };
+
+  async function addPayment() {
+    const v = parsePriceInput(amount);
+    if (!Number.isFinite(v) || v <= 0) { setErr("Informe o valor recebido."); return; }
+    if (v > sm.balance + 0.005) { setErr("O valor é maior que o que está em aberto (" + fmtBRL(sm.balance) + ")."); return; }
+    const at = new Date(day + "T12:00:00");
+    if (isNaN(at.getTime())) { setErr("Data inválida."); return; }
+    setErr(""); setSaving(true);
+    try {
+      await saveOrderPayments(order, [...sm.payments, { id: uid(), amount: v, at: at.toISOString(), note: note.trim() }]);
+      setAmount(""); setNote("");
+    } finally {
+      setSaving(false);
+    }
+  }
+  async function removePayment(id) {
+    if (!window.confirm("Remover este recebimento do histórico?")) return;
+    await saveOrderPayments(order, sm.payments.filter((p) => p.id !== id));
+  }
+
+  return (
+    <div style={{ border: "1px solid #E4E1D6", borderRadius: 10, padding: 10, marginBottom: 8, background: "#FBFAF6" }}>
+      <div style={{ display: "flex", gap: 14, flexWrap: "wrap", alignItems: "baseline", marginBottom: 6 }}>
+        <span style={{ fontSize: 12, color: "#8A7A63" }}>Consignado · vence em {order.paymentDueDate ? new Date(order.paymentDueDate).toLocaleDateString("pt-BR") : "-"}</span>
+        <PayStatusBadge order={order} />
+      </div>
+      <div style={{ display: "flex", gap: 18, flexWrap: "wrap", fontSize: 13, marginBottom: 8 }}>
+        <div><div style={{ fontSize: 11, color: "#8A7A63" }}>Total</div><b>{fmtBRL(order.total)}</b></div>
+        <div><div style={{ fontSize: 11, color: "#8A7A63" }}>Recebido</div><b style={{ color: "#27500A" }}>{fmtBRL(sm.paid)}</b></div>
+        <div><div style={{ fontSize: 11, color: "#8A7A63" }}>Em aberto</div><b style={{ color: sm.balance > 0 ? "#C4394A" : "#27500A" }}>{fmtBRL(sm.balance)}</b></div>
+      </div>
+      {sm.balance > 0.005 && (
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 6 }}>
+          <input placeholder="Valor recebido (R$)" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} style={{ ...inputStyle, width: 140 }} />
+          <input type="date" value={day} onChange={(e) => setDay(e.target.value)} style={inputStyle} />
+          <input placeholder="Obs. (opcional)" value={note} onChange={(e) => setNote(e.target.value)} style={{ ...inputStyle, flex: 1, minWidth: 110 }} />
+          <Btn disabled={saving} style={{ padding: "6px 12px", fontSize: 13 }} onClick={addPayment}>{saving ? "Salvando…" : "Dar baixa"}</Btn>
+          <Btn variant="ghost" style={{ padding: "6px 12px", fontSize: 13 }} onClick={() => { if (window.confirm("Registrar o saldo de " + fmtBRL(sm.balance) + " como recebido hoje?")) onReceiveAll(order.id); }}>Receber tudo</Btn>
+        </div>
+      )}
+      {err && <div style={{ color: "#C4394A", fontSize: 12, marginBottom: 6 }}>{err}</div>}
+      {sm.legacyPaid && <div style={{ fontSize: 12, color: "#8A7A63" }}>Pagamento total registrado antes do histórico por parcelas.</div>}
+      {sm.payments.length > 0 && (
+        <div style={{ fontSize: 12, color: "#5F5E5A" }}>
+          <div style={{ fontWeight: 700, color: "#3D2419", marginBottom: 2 }}>Histórico de recebimentos</div>
+          {[...sm.payments].sort((a, b) => new Date(a.at) - new Date(b.at)).map((p) => (
+            <div key={p.id} style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <span>{new Date(p.at).toLocaleDateString("pt-BR")}</span>
+              <b>{fmtBRL(Number(p.amount) || 0)}</b>
+              {p.note && <span style={{ color: "#8A7A63" }}>· {p.note}</span>}
+              <button type="button" onClick={() => removePayment(p.id)} title="Remover recebimento" style={{ background: "none", border: "none", color: "#C4394A", cursor: "pointer", fontSize: 12, padding: 0 }}>remover</button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -2044,7 +2141,8 @@ function Storefront({ email, role, products, orders, resellerInfo, cadastro, onS
               {o.paymentType === "consignado" && (
                 <div style={{ marginTop: 6, fontSize: 12, color: "#8A7A63" }}>
                   Consignado · vence em {new Date(o.paymentDueDate).toLocaleDateString("pt-BR")} ·{" "}
-                  <Badge tone={o.paymentStatus === "pago" ? "green" : "gold"}>{o.paymentStatus === "pago" ? "pago" : "pagamento pendente"}</Badge>
+                  <PayStatusBadge order={o} />
+                  {paymentSummary(o).paid > 0 && !paymentSummary(o).legacyPaid && <> · recebido {fmtBRL(paymentSummary(o).paid)}</>}
                 </div>
               )}
               {o.paymentType === "consignado" && !o.salesReport && (
@@ -2609,11 +2707,9 @@ function OrderCard({ o, open, onToggle, onUpdateStatus, onDeleteOrder, onMarkPay
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
             <StatusBadge status={o.status} />
             <PaymentBadge order={o} editable />
-            {o.paymentType === "consignado" && (
-              <Badge tone={o.paymentStatus === "pago" ? "green" : "gold"}>{o.paymentStatus === "pago" ? "pago" : "pagamento pendente"}</Badge>
-            )}
-            {o.paymentType === "consignado" && o.paymentStatus !== "pago" && (
-              <Btn variant="ghost" style={{ padding: "4px 10px", fontSize: 12 }} onClick={() => onMarkPaymentReceived(o.id)}>Marcar pagamento recebido</Btn>
+            {o.paymentType === "consignado" && <PayStatusBadge order={o} />}
+            {o.paymentType === "consignado" && paymentSummary(o).balance > 0.005 && (
+              <Btn variant="ghost" style={{ padding: "4px 10px", fontSize: 12 }} onClick={onToggle}>Dar baixa</Btn>
             )}
             <Btn variant="ghost" style={{ padding: "4px 10px", fontSize: 12 }} onClick={onToggle}>Ver detalhes</Btn>
             <Btn variant="danger" style={{ padding: "4px 10px", fontSize: 12 }} onClick={() => onDeleteOrder(o.id)}>Excluir</Btn>
@@ -2663,15 +2759,7 @@ function OrderCard({ o, open, onToggle, onUpdateStatus, onDeleteOrder, onMarkPay
           <span style={{ fontSize: 12, color: "#8A7A63" }}>Comprovante Pix do cliente</span>
         </div>
       )}
-      {o.paymentType === "consignado" && (
-        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
-          <span style={{ fontSize: 12, color: "#8A7A63" }}>Consignado · vence em {new Date(o.paymentDueDate).toLocaleDateString("pt-BR")}</span>
-          <Badge tone={o.paymentStatus === "pago" ? "green" : "gold"}>{o.paymentStatus === "pago" ? "pago" : "pagamento pendente"}</Badge>
-          {o.paymentStatus !== "pago" && (
-            <Btn variant="ghost" style={{ padding: "2px 10px", fontSize: 12 }} onClick={() => onMarkPaymentReceived(o.id)}>Marcar pagamento recebido</Btn>
-          )}
-        </div>
-      )}
+      {o.paymentType === "consignado" && <PaymentsControl order={o} onReceiveAll={onMarkPaymentReceived} />}
       {o.salesReport && (
         <div style={{ marginBottom: 8, fontSize: 12, color: "#8A7A63" }}>
           <div style={{ fontWeight: 700, color: "#3D2419" }}>Vendas informadas pelo revendedor</div>
@@ -2957,6 +3045,7 @@ function Adm({ bellRole = "adm", orders, products, stock, resellers, chats, cint
   const lowStock = stock.filter((s) => s.qty <= s.min);
   const [numbering, setNumbering] = useState(false);
   const realOrders = orders.filter((o) => !o.isTest);
+  const aReceber = realOrders.filter((o) => o.paymentType === "consignado" && o.status !== STATUS_CANCELLED).reduce((s, o) => s + paymentSummary(o).balance, 0);
   const unnumbered = realOrders.filter((o) => o.number == null);
   const now = new Date();
   const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -3029,6 +3118,7 @@ function Adm({ bellRole = "adm", orders, products, stock, resellers, chats, cint
           <Card><div style={{ fontSize: 12, color: "#8A7A63" }}>Faturamento total</div><div style={{ fontSize: 22, fontWeight: 700, color: "#3D2419" }}>{fmtBRL(totalFaturado)}</div></Card>
           <Card><div style={{ fontSize: 12, color: "#8A7A63" }}>Pedidos</div><div style={{ fontSize: 22, fontWeight: 700, color: "#3D2419" }}>{realOrders.length}</div></Card>
           <Card><div style={{ fontSize: 12, color: "#8A7A63" }}>Revendedores ativos</div><div style={{ fontSize: 22, fontWeight: 700, color: "#3D2419" }}>{activeResellers.length}</div></Card>
+          <Card><div style={{ fontSize: 12, color: "#8A7A63" }}>A receber (consignado)</div><div style={{ fontSize: 22, fontWeight: 700, color: aReceber > 0 ? "#C4394A" : "#3D2419" }}>{fmtBRL(aReceber)}</div></Card>
           <Card><div style={{ fontSize: 12, color: "#8A7A63" }}>Ingredientes em falta</div><div style={{ fontSize: 22, fontWeight: 700, color: lowStock.length ? "#C4394A" : "#3D2419" }}>{lowStock.length}</div></Card>
           <Card>
             <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 8 }}>Testar o aviso de novo pedido (usa o som escolhido em “⚙ Som dos avisos”)</div>
@@ -3407,9 +3497,9 @@ function AppInner({ onSettings }) {
   async function handleMarkPaymentReceived(orderId) {
     const target = orders.find((o) => o.id === orderId);
     if (!target) return;
-    const updated = { ...target, paymentStatus: "pago" };
-    setOrders(orders.map((o) => (o.id === orderId ? updated : o)));
-    await saveOrder(updated);
+    const sm = paymentSummary(target);
+    if (sm.balance <= 0.005) return;
+    await saveOrderPayments(target, [...sm.payments, { id: uid(), amount: sm.balance, at: new Date().toISOString(), note: "Pagamento do saldo" }]);
   }
 
   async function handleSubmitSalesReport(orderId, items) {

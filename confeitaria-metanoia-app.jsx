@@ -1098,6 +1098,8 @@ function DeliveryControl({ order }) {
   const couriers = useCouriers();
   const [courierId, setCourierId] = useState(() => { try { return localStorage.getItem(COURIER_ID_KEY) || ""; } catch (e) { return ""; } });
   const [phone, setPhone] = useState(readCourierPhone);
+  const [newName, setNewName] = useState("");
+  const [savedMsg, setSavedMsg] = useState("");
   const [custom, setCustom] = useState(null);
   const [copied, setCopied] = useState(false);
   const address = useAgreed ? agreed.trim() : (placeholderAddr ? "" : order.address);
@@ -1110,6 +1112,13 @@ function DeliveryControl({ order }) {
     try { localStorage.setItem(COURIER_ID_KEY, courierId); localStorage.setItem(COURIER_PHONE_KEY, phone); } catch (e) { /* storage unavailable */ }
     const to = digits ? (digits.length <= 11 ? "55" + digits : digits) : "";
     window.open("https://wa.me/" + to + "?text=" + encodeURIComponent(message), "_blank", "noopener");
+  }
+  async function saveCourier() {
+    if (!newName.trim() || phone.replace(/[^0-9]/g, "").length < 10) { setSavedMsg("Informe o nome e o WhatsApp com DDD."); return; }
+    const id = uid();
+    await saveSettingsPatch({ couriers: [...couriers, { id, name: newName.trim(), phone }] });
+    setCourierId(id); setNewName(""); setSavedMsg("Entregador salvo na lista!");
+    setTimeout(() => setSavedMsg(""), 3000);
   }
   async function copy() {
     try { await navigator.clipboard.writeText(message); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch (e) { /* clipboard unavailable */ }
@@ -1139,8 +1148,16 @@ function DeliveryControl({ order }) {
         {couriers.map((c, i) => <option key={c.id} value={c.id}>{courierLabel(c, i)} · {c.phone}</option>)}
         <option value="outro">Outro número…</option>
       </select>
+      {couriers.length === 0 && courierId !== "outro" && (
+        <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 8 }}>Nenhum entregador cadastrado ainda. Escolha “Outro número…” para cadastrar agora (ou use Administração › Produtos › Entregadores).</div>
+      )}
       {courierId === "outro" && (
-        <input placeholder="(00) 00000-0000" inputMode="tel" maxLength={15} value={phone} onChange={(e) => setPhone(maskPhone(e.target.value))} style={{ ...inputStyle, width: 180, marginBottom: 8, display: "block" }} />
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
+          <input placeholder="(00) 00000-0000" inputMode="tel" maxLength={15} value={phone} onChange={(e) => setPhone(maskPhone(e.target.value))} style={{ ...inputStyle, width: 160 }} />
+          <input placeholder="Nome (para salvar na lista)" value={newName} onChange={(e) => setNewName(e.target.value)} style={{ ...inputStyle, width: 200 }} />
+          <Btn variant="ghost" style={{ padding: "6px 12px", fontSize: 12 }} onClick={saveCourier}>Salvar entregador</Btn>
+          {savedMsg && <span style={{ fontSize: 12, color: "#27500A" }}>{savedMsg}</span>}
+        </div>
       )}
       <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 4 }}>Mensagem (pode editar antes de enviar):</div>
       <textarea value={message} onChange={(e) => setCustom(e.target.value)} rows={10} style={{ ...inputStyle, width: "100%", fontFamily: "inherit", fontSize: 13, marginBottom: 8 }} />

@@ -1048,6 +1048,89 @@ function ItemsControl({ order, products }) {
   );
 }
 
+// Forward an order to the delivery person on WhatsApp: address (the client's
+// registered one or one agreed for this delivery), items, values and payment.
+const COURIER_PHONE_KEY = "metanoia_courier_phone";
+function readCourierPhone() {
+  try { return localStorage.getItem(COURIER_PHONE_KEY) || ""; } catch (e) { return ""; }
+}
+function deliveryMessage(o, address) {
+  const sm = paymentSummary(o);
+  const lines = [];
+  lines.push("🛵 *ENTREGA" + (o.number != null ? " — " + fmtOrderNo(o) : "") + "*");
+  lines.push("");
+  lines.push("*Cliente:* " + orderWho(o));
+  if (o.whatsapp && o.whatsapp !== "-") lines.push("*Telefone:* " + o.whatsapp);
+  lines.push("*Endereço:* " + (address || "(não informado)"));
+  lines.push("");
+  lines.push("*Itens:*");
+  o.items.forEach((it) => {
+    lines.push("• " + it.qty + "x " + it.flavor + (it.customBand ? " (cinta personalizada)" : "") + " — " + fmtBRL(it.unitPrice) + " = " + fmtBRL(it.qty * it.unitPrice));
+  });
+  lines.push("");
+  lines.push("*Total:* " + fmtBRL(o.total));
+  if (o.paymentType === "consignado") {
+    lines.push("*Pagamento:* Consignado" + (o.paymentDueDate ? " (vence em " + new Date(o.paymentDueDate).toLocaleDateString("pt-BR") + ")" : ""));
+    if (sm.paid > 0) lines.push("*Já recebido:* " + fmtBRL(sm.paid) + " · *Em aberto:* " + fmtBRL(sm.balance));
+  } else {
+    lines.push("*Pagamento:* " + (o.paymentMethod || "não informado"));
+  }
+  if (o.notes) lines.push("*Obs.:* " + o.notes);
+  return lines.join("\n");
+}
+function DeliveryControl({ order }) {
+  const placeholderAddr = !order.address || order.address === "Retirada / não informado" || order.address === "Pedido lançado manualmente";
+  const [open, setOpen] = useState(false);
+  const [useAgreed, setUseAgreed] = useState(placeholderAddr);
+  const [agreed, setAgreed] = useState("");
+  const [phone, setPhone] = useState(readCourierPhone);
+  const [custom, setCustom] = useState(null);
+  const [copied, setCopied] = useState(false);
+  const address = useAgreed ? agreed.trim() : (placeholderAddr ? "" : order.address);
+  const message = custom != null ? custom : deliveryMessage(order, address);
+  const inputStyle = { padding: 6, borderRadius: 8, border: "1px solid #D3D1C7", boxSizing: "border-box" };
+
+  function send() {
+    const digits = phone.replace(/[^0-9]/g, "");
+    try { localStorage.setItem(COURIER_PHONE_KEY, phone); } catch (e) { /* storage unavailable */ }
+    const to = digits ? (digits.length <= 11 ? "55" + digits : digits) : "";
+    window.open("https://wa.me/" + to + "?text=" + encodeURIComponent(message), "_blank", "noopener");
+  }
+  async function copy() {
+    try { await navigator.clipboard.writeText(message); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch (e) { /* clipboard unavailable */ }
+  }
+
+  if (!open) {
+    return <Btn variant="ghost" style={{ padding: "6px 12px", fontSize: 13, marginBottom: 8 }} onClick={() => setOpen(true)}>🛵 Enviar ao entregador</Btn>;
+  }
+  return (
+    <div style={{ border: "1px solid #E4E1D6", borderRadius: 10, padding: 10, marginBottom: 8, background: "#FBFAF6" }}>
+      <div style={{ fontWeight: 700, fontSize: 13, color: "#3D2419", marginBottom: 8 }}>Enviar ao entregador (WhatsApp)</div>
+      <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 4 }}>Endereço da entrega:</div>
+      <label style={{ display: "flex", gap: 6, alignItems: "flex-start", fontSize: 13, marginBottom: 4 }}>
+        <input type="radio" checked={!useAgreed} disabled={placeholderAddr} onChange={() => { setUseAgreed(false); setCustom(null); }} style={{ marginTop: 3 }} />
+        <span>Endereço cadastrado: <span style={{ color: "#5F5E5A" }}>{placeholderAddr ? "não informado" : order.address}</span></span>
+      </label>
+      <label style={{ display: "flex", gap: 6, alignItems: "flex-start", fontSize: 13, marginBottom: 6 }}>
+        <input type="radio" checked={useAgreed} onChange={() => { setUseAgreed(true); setCustom(null); }} style={{ marginTop: 3 }} />
+        <span>Endereço combinado (diferente do cadastrado)</span>
+      </label>
+      {useAgreed && (
+        <input placeholder="Rua, número, bairro, cidade, CEP" value={agreed} onChange={(e) => { setAgreed(e.target.value); setCustom(null); }} style={{ ...inputStyle, width: "100%", marginBottom: 8 }} />
+      )}
+      <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 4 }}>WhatsApp do entregador (opcional — vazio = você escolhe o contato no WhatsApp):</div>
+      <input placeholder="(00) 00000-0000" inputMode="tel" maxLength={15} value={phone} onChange={(e) => setPhone(maskPhone(e.target.value))} style={{ ...inputStyle, width: 180, marginBottom: 8 }} />
+      <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 4 }}>Mensagem (pode editar antes de enviar):</div>
+      <textarea value={message} onChange={(e) => setCustom(e.target.value)} rows={10} style={{ ...inputStyle, width: "100%", fontFamily: "inherit", fontSize: 13, marginBottom: 8 }} />
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <Btn style={{ padding: "6px 14px", fontSize: 13 }} onClick={send}>Enviar no WhatsApp</Btn>
+        <Btn variant="ghost" style={{ padding: "6px 14px", fontSize: 13 }} onClick={copy}>{copied ? "Copiado!" : "Copiar mensagem"}</Btn>
+        <Btn variant="ghost" style={{ padding: "6px 14px", fontSize: 13 }} onClick={() => setOpen(false)}>Fechar</Btn>
+      </div>
+    </div>
+  );
+}
+
 // Staff can correct the order's date/time (e.g. an order entered late). The
 // first original date is kept; a consignado due date follows the new date.
 function DateControl({ order }) {
@@ -2980,6 +3063,7 @@ function OrderCard({ o, products = [], open, onToggle, onUpdateStatus, onDeleteO
       <ReturnsControl order={o} />
       {!o.isTest && <DateControl order={o} />}
       {!o.isTest && o.status !== STATUS_CANCELLED && <ItemsControl order={o} products={products} />}
+      {!o.isTest && o.status !== STATUS_CANCELLED && <DeliveryControl order={o} />}
       {o.deliveryPhoto && (
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
           <img src={o.deliveryPhoto} alt="Foto da entrega" style={{ width: 56, height: 56, borderRadius: 8, objectFit: "cover" }} />

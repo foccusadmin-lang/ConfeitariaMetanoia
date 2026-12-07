@@ -2334,19 +2334,19 @@ function Storefront({ email, role, products, orders, resellerInfo, cadastro, onS
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 14 }}>
             {activeProducts.map((p) => (
               <Card key={p.id}>
-                {FLAVOR_IMAGES[p.flavor] ? (
+                {(p.photo || FLAVOR_IMAGES[p.flavor]) ? (
                   <div style={{ position: "relative", marginBottom: 10 }}>
                     <img
-                      src={FLAVOR_IMAGES[p.flavor]}
+                      src={(p.photo || FLAVOR_IMAGES[p.flavor])}
                       alt={`Brownie ${p.flavor}`}
                       title="Clique para ver a foto inteira"
-                      onClick={() => setPhotoView({ src: FLAVOR_IMAGES[p.flavor], name: `Brownie ${p.flavor}` })}
+                      onClick={() => setPhotoView({ src: (p.photo || FLAVOR_IMAGES[p.flavor]), name: `Brownie ${p.flavor}` })}
                       style={{ display: "block", width: "100%", height: 90, borderRadius: 10, objectFit: "cover", cursor: "zoom-in" }}
                     />
                     <span style={{ position: "absolute", right: 6, bottom: 6, background: "rgba(61,36,25,.65)", color: "#fff", fontSize: 11, borderRadius: 999, padding: "2px 8px", pointerEvents: "none" }}>🔍 ampliar</span>
                   </div>
                 ) : (
-                  <div style={{ width: "100%", height: 90, borderRadius: 10, background: FLAVOR_COLORS[p.flavor], marginBottom: 10 }} />
+                  <div style={{ width: "100%", height: 90, borderRadius: 10, background: FLAVOR_COLORS[p.flavor] || "#D8C6A8", marginBottom: 10 }} />
                 )}
                 <div style={{ fontWeight: 700, color: "#3D2419", marginBottom: 2 }}>Brownie {p.flavor}</div>
                 <div style={{ fontSize: 13, color: "#8A7A63", marginBottom: 10 }}>70g</div>
@@ -3414,8 +3414,80 @@ function CouriersEditor() {
   );
 }
 
+// Adds a new flavor/product to the store (name, both prices, optional photo).
+function ProductAdder({ products }) {
+  const [flavor, setFlavor] = useState("");
+  const [cli, setCli] = useState("");
+  const [rev, setRev] = useState("");
+  const [photo, setPhoto] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
+  const [msg, setMsg] = useState("");
+  const inputStyle = { padding: 6, borderRadius: 8, border: "1px solid #D3D1C7", boxSizing: "border-box" };
+
+  async function pickPhoto(e) {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const data = await fileToCompressedDataURL(file, 480, 0.6);
+      if (data.length > 150000) { setErr("Foto muito grande. Use uma imagem menor."); return; }
+      setErr(""); setPhoto(data);
+    } catch (e2) {
+      setErr("Não foi possível ler a imagem.");
+    }
+  }
+  async function add() {
+    const name = flavor.trim();
+    const nCli = parsePriceInput(cli);
+    const nRev = parsePriceInput(rev);
+    if (!name) { setErr("Informe o nome do sabor."); setMsg(""); return; }
+    if (products.some((p) => p.flavor.trim().toLowerCase() === name.toLowerCase())) { setErr("Já existe um produto com esse nome."); setMsg(""); return; }
+    if (!(nCli > 0 && nCli <= 9999) || !(nRev > 0 && nRev <= 9999)) { setErr("Informe os preços (maiores que zero, ex.: 14,00)."); setMsg(""); return; }
+    setErr(""); setSaving(true);
+    try {
+      const p = { id: "p" + uid(), flavor: name, active: true, priceCliente: nCli, priceRevenda: nRev };
+      if (photo) p.photo = photo;
+      await save("metanoia_products", [...products, p]);
+      setFlavor(""); setCli(""); setRev(""); setPhoto(null);
+      setMsg("Produto “" + name + "” adicionado!");
+      setTimeout(() => setMsg(""), 3000);
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <Card style={{ marginBottom: 14 }}>
+      <div style={{ fontWeight: 700, color: "#3D2419", marginBottom: 4 }}>Adicionar produto</div>
+      <div style={{ fontSize: 12, color: "#8A7A63", marginBottom: 10 }}>O novo sabor já aparece na loja, nos pedidos manuais e nos pedidos de cinta personalizada.</div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-end" }}>
+        <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12, color: "#5F5E5A" }}>
+          Nome do sabor
+          <input placeholder="Ex.: Pistache" value={flavor} onChange={(e) => setFlavor(e.target.value)} style={{ ...inputStyle, width: 180 }} />
+        </label>
+        <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12, color: "#5F5E5A" }}>
+          Preço cliente (R$)
+          <input value={cli} onChange={(e) => setCli(e.target.value)} inputMode="decimal" style={{ ...inputStyle, width: 100 }} />
+        </label>
+        <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12, color: "#5F5E5A" }}>
+          Preço revenda (R$)
+          <input value={rev} onChange={(e) => setRev(e.target.value)} inputMode="decimal" style={{ ...inputStyle, width: 100 }} />
+        </label>
+        <label style={{ border: "1px solid #D3D1C7", borderRadius: 8, padding: "6px 10px", fontSize: 12, cursor: "pointer", background: "#fff", display: "flex", alignItems: "center", gap: 6 }}>
+          {photo ? <img src={photo} alt="" style={{ width: 24, height: 24, borderRadius: 4, objectFit: "cover" }} /> : "📷"} {photo ? "Foto escolhida" : "Foto (opcional)"}
+          <input type="file" accept="image/*" onChange={pickPhoto} style={{ display: "none" }} />
+        </label>
+        <Btn disabled={saving} style={{ padding: "6px 14px", fontSize: 13 }} onClick={add}>{saving ? "Salvando…" : "Adicionar produto"}</Btn>
+      </div>
+      {err && <div style={{ color: "#C4394A", fontSize: 12, marginTop: 6 }}>{err}</div>}
+      {msg && <div style={{ color: "#27500A", fontSize: 12, marginTop: 6 }}>{msg}</div>}
+    </Card>
+  );
+}
+
 // One row of the Produtos tab: on/off switch plus editable prices.
 function ProductRow({ p, products, onToggleProduct }) {
+  const [photoErr, setPhotoErr] = useState("");
   const curCli = productPrice(p, "cliente");
   const curRev = productPrice(p, "revenda");
   const [cli, setCli] = useState(curCli.toFixed(2).replace(".", ","));
@@ -3445,15 +3517,46 @@ function ProductRow({ p, products, onToggleProduct }) {
     }
   }
 
+  async function handleDelete() {
+    if (!window.confirm("Excluir o sabor “" + p.flavor + "” da loja? Os pedidos já feitos não são alterados. (Para só tirar de venda por um tempo, use Desativar.)")) return;
+    await save("metanoia_products", products.filter((x) => x.id !== p.id));
+  }
+  async function handlePhoto(e) {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const data = await fileToCompressedDataURL(file, 480, 0.6);
+      if (data.length > 150000) { setPhotoErr("Foto muito grande. Use uma imagem menor."); return; }
+      setPhotoErr("");
+      await save("metanoia_products", products.map((x) => (x.id === p.id ? { ...x, photo: data } : x)));
+    } catch (err2) {
+      setPhotoErr("Não foi possível ler a imagem.");
+    }
+  }
+  async function removePhoto() {
+    await save("metanoia_products", products.map((x) => { if (x.id !== p.id) return x; const { photo, ...rest } = x; return rest; }));
+  }
+
   return (
     <div style={{ borderBottom: "1px solid #EFEBDF", paddingBottom: 10 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 13, flexWrap: "wrap", gap: 8 }}>
-        <span style={{ fontWeight: 700, color: "#3D2419" }}>Brownie {p.flavor}</span>
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <span style={{ fontWeight: 700, color: "#3D2419", display: "flex", alignItems: "center", gap: 8 }}>
+          {(p.photo || FLAVOR_IMAGES[p.flavor]) && <img src={p.photo || FLAVOR_IMAGES[p.flavor]} alt="" style={{ width: 32, height: 32, borderRadius: 6, objectFit: "cover" }} />}
+          Brownie {p.flavor}
+        </span>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <Badge tone={p.active ? "green" : "gray"}>{p.active ? "ativo" : "inativo"}</Badge>
           <Btn variant="ghost" style={{ padding: "4px 10px", fontSize: 12 }} onClick={() => onToggleProduct(p.id)}>{p.active ? "Desativar" : "Ativar"}</Btn>
+          <label style={{ border: "1px solid #D3D1C7", borderRadius: 8, padding: "4px 10px", fontSize: 12, cursor: "pointer", background: "#fff" }}>
+            📷 {p.photo ? "Trocar foto" : "Foto"}
+            <input type="file" accept="image/*" onChange={handlePhoto} style={{ display: "none" }} />
+          </label>
+          {p.photo && <Btn variant="ghost" style={{ padding: "4px 10px", fontSize: 12 }} onClick={removePhoto}>Remover foto</Btn>}
+          <Btn variant="danger" style={{ padding: "4px 10px", fontSize: 12 }} onClick={handleDelete}>Excluir</Btn>
         </div>
       </div>
+      {photoErr && <div style={{ color: "#C4394A", fontSize: 12, marginTop: 4 }}>{photoErr}</div>}
       <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", marginTop: 8, fontSize: 12, color: "#5F5E5A" }}>
         <label>Preço cliente (R$) <input value={cli} onChange={(e) => setCli(e.target.value)} inputMode="decimal" style={inputStyle} aria-label={"Preço cliente " + p.flavor} /></label>
         <label>Preço revenda (R$) <input value={rev} onChange={(e) => setRev(e.target.value)} inputMode="decimal" style={inputStyle} aria-label={"Preço revenda " + p.flavor} /></label>
@@ -3687,6 +3790,7 @@ function Adm({ bellRole = "adm", clientInfos = [], orders: ordersRaw, products, 
         </div>
       )}
 
+      {tab === "produtos" && <ProductAdder products={products} />}
       {tab === "produtos" && <CintaFeesEditor />}
 
       {tab === "produtos" && (
